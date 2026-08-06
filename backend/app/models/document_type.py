@@ -19,7 +19,9 @@ class DocumentCategory(str, enum.Enum):
 class DocumentType(UUIDMixin, Base):
     __tablename__ = "document_types"
 
-    name: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(
+        String(200), nullable=False, unique=True, index=True
+    )
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     category: Mapped[DocumentCategory] = mapped_column(
         SAEnum(
