@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node
+node_modules/
+dist/
+build/
+.vite/
+
+# Env & secrets
+.env
+.env.local
+
+# Storage & generated artifacts
+storage/
+*.docx
+*.pdf
+
+# Docker
+docker-compose.override.yml
+
+# Logs / misc
+*.log
+.DS_Store
+Thumbs.db
