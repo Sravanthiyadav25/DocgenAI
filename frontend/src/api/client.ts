@@ -1,0 +1,83 @@
+import axios, { AxiosError, type InternalAxiosRequestConfig } from "axios";
+import type { TokenResponse } from "../types";
+
+const API_BASE = "/api";
+
+export const TOKEN_KEYS = {
+  access: "documind.access_token",
+  refresh: "documind.refresh_token",
+  user: "documind.user",
+} as const;
+
+export function getStoredTokens(): { access: string | null; refresh: string | null } {
+  return {
+    access: localStorage.getItem(TOKEN_KEYS.access),
+    refresh: localStorage.getItem(TOKEN_KEYS.refresh),
+  };
+}
+
+export function storeSession(data: TokenResponse): void {
+  localStorage.setItem(TOKEN_KEYS.access, data.access_token);
+  localStorage.setItem(TOKEN_KEYS.refresh, data.refresh_token);
+  localStorage.setItem(TOKEN_KEYS.user, JSON.stringify(data.user));
+}
+
+export function clearSession(): void {
+  localStorage.removeItem(TOKEN_KEYS.access);
+  localStorage.removeItem(TOKEN_KEYS.refresh);
+  localStorage.removeItem(TOKEN_KEYS.user);
+}
+
+export function apiErrorMessage(error: unknown): string {
+  if (axios.isAxiosError(error)) {
+    const detail = (error.response?.data as { detail?: unknown } | undefined)?.detail;
+    if (typeof detail === "string") return detail;
+  }
+  return "Something went wrong. Please try again.";
+}
+
+export const api = axios.create({ baseURL: API_BASE });
+
+let refreshPromise: Promise<string> | null = null;
+
+api.interceptors.request.use((config) => {
+  const { access } = getStoredTokens();
+  if (access) {
+    config.headers.Authorization = `Bearer ${access}`;
+  }
+  return config;
+});
+
+api.interceptors.response.use(
+  (response) => response,
+  async (error: AxiosError) => {
+    const original = error.config as
+      | (InternalAxiosRequestConfig & { _retried?: boolean })
+      | undefined;
+    const { refresh } = getStoredTokens();
+
+    if (error.response?.status === 401 && original && !original._retried && refresh) {
+      original._retried = true;
+      try {
+        if (!refreshPromise) {
+          refreshPromise = axios
+            .post<TokenResponse>(`${API_BASE}/auth/refresh`, { refresh_token: refresh })
+            .then((res) => {
+              storeSession(res.data);
+              return res.data.access_token;
+            })
+            .finally(() => {
+              refreshPromise = null;
+            });
+        }
+        const access = await refreshPromise;
+        original.headers.Authorization = `Bearer ${access}`;
+        return api(original);
+      } catch {
+        clearSession();
+        window.location.href = "/login";
+      }
+    }
+    return Promise.reject(error);
+  },
+);
