@@ -2,6 +2,7 @@
 
 import json
 import logging
+from typing import Callable, TypeVar
 
 from groq import (
     APIConnectionError,
@@ -16,8 +17,12 @@ from app.core.config import settings
 from app.models.document_type import DocumentType
 from app.services.prompt_blueprints import (
     build_strict_retry_prompt,
+    build_structure_proposal_strict_retry_prompt,
+    build_structure_proposal_system_prompt,
+    build_structure_proposal_user_prompt,
     build_system_prompt,
     build_user_prompt,
+    normalize_section_key,
 )
 
 logger = logging.getLogger(__name__)
@@ -67,6 +72,48 @@ def validate_content(content: dict, section_schema: list[dict]) -> tuple[bool, l
         if not isinstance(value, str) or not value.strip():
             missing.append(key)
     return (not missing), missing
+
+
+MAX_PROPOSED_SECTIONS = 15
+
+
+def normalize_proposed_sections(raw: str) -> list[dict]:
+    """Parse and normalise a structure-proposal response into section dicts.
+
+    Raises ValueError on any malformed or unusable structure so the caller's
+    retry loop can fire.
+    """
+    parsed = extract_json(raw)
+    sections = parsed.get("sections")
+    if not isinstance(sections, list) or not sections:
+        raise ValueError("Response missing a non-empty 'sections' list")
+
+    normalized: list[dict] = []
+    seen: set[str] = set()
+    for item in sections:
+        if not isinstance(item, dict):
+            raise ValueError("Each section must be an object")
+        key = normalize_section_key(str(item.get("key") or ""))
+        title = str(item.get("title") or "").strip()
+        description = str(item.get("description_for_ai") or "").strip()
+        if not key or not title:
+            raise ValueError("Each section needs a non-empty key and title")
+        if key in seen:
+            raise ValueError(f"Duplicate section key: {key}")
+        if len(normalized) >= MAX_PROPOSED_SECTIONS:
+            raise ValueError(f"Too many sections (max {MAX_PROPOSED_SECTIONS})")
+        seen.add(key)
+        normalized.append(
+            {
+                "key": key[:100],
+                "title": title[:200],
+                "description_for_ai": description[:1000],
+            }
+        )
+    return normalized
+
+
+T = TypeVar("T")
 
 
 class GroqService:
@@ -139,6 +186,34 @@ class GroqService:
             raise ValueError(f"Missing or empty sections: {', '.join(missing)}")
         return content
 
+    async def _call_with_retry(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        strict_retry_prompt: str,
+        parse: Callable[[str], T],
+        *,
+        error_message: str,
+    ) -> T:
+        """Call Groq and parse the response, retrying once on parse failures.
+
+        A stricter instruction is appended on the retry attempt. Raises
+        GroqServiceError(502) after a double failure.
+        """
+        for attempt, strict in enumerate((False, True), start=1):
+            try:
+                prompt = user_prompt
+                if strict:
+                    prompt = f"{user_prompt}\n\n{strict_retry_prompt}"
+                raw = await self._chat(system_prompt, prompt, strict=strict)
+                return parse(raw)
+            except ValueError as exc:
+                if attempt == 2:
+                    raise GroqServiceError(502, error_message) from exc
+                logger.warning("AI response invalid on attempt %s: %s", attempt, exc)
+
+        raise GroqServiceError(502, error_message)  # pragma: no cover
+
     async def generate_content(
         self, document_type: DocumentType, field_values: dict[str, str]
     ) -> dict:
@@ -149,23 +224,31 @@ class GroqService:
         """
         system_prompt = build_system_prompt(document_type)
         user_prompt = build_user_prompt(document_type, field_values)
+        return await self._call_with_retry(
+            system_prompt,
+            user_prompt,
+            build_strict_retry_prompt(document_type),
+            lambda raw: self._parse_and_validate(raw, document_type),
+            error_message=(
+                "The AI model returned invalid or incomplete content after retrying"
+            ),
+        )
 
-        for attempt, strict in enumerate((False, True), start=1):
-            try:
-                prompt = user_prompt
-                if strict:
-                    prompt = f"{user_prompt}\n\n{build_strict_retry_prompt(document_type)}"
-                raw = await self._chat(system_prompt, prompt, strict=strict)
-                return self._parse_and_validate(raw, document_type)
-            except ValueError as exc:
-                if attempt == 2:
-                    raise GroqServiceError(
-                        502,
-                        "The AI model returned invalid or incomplete content after retrying",
-                    ) from exc
-                logger.warning("Groq response invalid on attempt %s: %s", attempt, exc)
+    async def propose_structure(self, title: str, description: str) -> list[dict]:
+        """Propose a section structure for a freeform document description.
 
-        raise GroqServiceError(502, "Failed to generate document content")  # pragma: no cover
+        Structure only — no content is generated. Retries once with a stricter
+        instruction on a malformed response; raises GroqServiceError otherwise.
+        """
+        return await self._call_with_retry(
+            build_structure_proposal_system_prompt(),
+            build_structure_proposal_user_prompt(title, description),
+            build_structure_proposal_strict_retry_prompt(),
+            normalize_proposed_sections,
+            error_message=(
+                "The AI model returned an invalid structure after retrying"
+            ),
+        )
 
 
 groq_service = GroqService()

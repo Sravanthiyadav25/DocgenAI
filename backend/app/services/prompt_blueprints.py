@@ -4,6 +4,8 @@ Prompts are built from a document type's section schema plus a shared
 instruction template, so no document type needs a bespoke prompt string.
 """
 
+import re
+
 from app.models.document_type import DocumentCategory, DocumentType
 
 CATEGORY_TONES: dict[DocumentCategory, str] = {
@@ -135,3 +137,63 @@ def build_user_prompt(document_type: DocumentType, field_values: dict[str, str])
 def build_strict_retry_prompt(document_type: DocumentType) -> str:
     keys = ", ".join(repr(s["key"]) for s in document_type.section_schema)
     return _STRICT_RETRY.format(keys=keys)
+
+
+_STRUCTURE_PROPOSAL_INSTRUCTION = """\
+You are DocuMind AI, a document structure designer. The user wants to create a \
+document from a short description, and your job is to propose the logical section \
+structure for it. Do NOT write any document content — structure only.
+
+Rules:
+- Propose 5 to 10 sections that form a coherent, professional document structure.
+- "key": lowercase snake_case, semantic, 1-4 words, no spaces or special characters.
+- "title": a human-readable section heading.
+- "description_for_ai": one or two sentences telling the content writer exactly \
+what to write in that section.
+
+OUTPUT FORMAT — STRICT JSON ONLY:
+{{
+  "sections": [
+    {{"key": "section_key", "title": "Section Title", "description_for_ai": "what to write here"}}
+  ]
+}}
+
+Return ONLY the JSON object. No prose before or after it, no markdown code \
+fences, no commentary.
+"""
+
+_STRUCTURE_PROPOSAL_STRICT_RETRY = """\
+Your previous response was not valid structure JSON.
+Return ONLY valid JSON in exactly this shape, with 5 to 10 sections, each with \
+a non-empty snake_case "key", a non-empty "title" and a non-empty \
+"description_for_ai":
+{{
+  "sections": [
+    {{"key": "...", "title": "...", "description_for_ai": "..."}}
+  ]
+}}
+Do not include any other text. No markdown code fences. No commentary.
+"""
+
+
+def normalize_section_key(key: str) -> str:
+    """Lowercase a section key and coerce it to a stable snake_case slug."""
+    slug = re.sub(r"[^a-z0-9]+", "_", key.lower().strip())
+    return slug.strip("_")
+
+
+def build_structure_proposal_system_prompt() -> str:
+    return _STRUCTURE_PROPOSAL_INSTRUCTION
+
+
+def build_structure_proposal_user_prompt(title: str, description: str) -> str:
+    return (
+        "The user wants to create the following document:\n\n"
+        f"Title: {title}\n"
+        f"Description: {description}\n\n"
+        "Propose the section structure now and return ONLY the strict JSON object."
+    )
+
+
+def build_structure_proposal_strict_retry_prompt() -> str:
+    return _STRUCTURE_PROPOSAL_STRICT_RETRY
