@@ -1,0 +1,137 @@
+"""Data-driven prompt blueprints for AI document generation.
+
+Prompts are built from a document type's section schema plus a shared
+instruction template, so no document type needs a bespoke prompt string.
+"""
+
+from app.models.document_type import DocumentCategory, DocumentType
+
+CATEGORY_TONES: dict[DocumentCategory, str] = {
+    DocumentCategory.academic: (
+        "formal and rigorous academic tone, precise terminology, and "
+        "well-reasoned argumentation suitable for scholarly review"
+    ),
+    DocumentCategory.institutional: (
+        "official, clear and neutral institutional tone suitable for "
+        "organisational records and administrative communication"
+    ),
+    DocumentCategory.professional: (
+        "concise, polished and persuasive business tone with crisp, "
+        "actionable language"
+    ),
+    DocumentCategory.certificate: (
+        "warm, formal and ceremonial tone befitting an official award or "
+        "recognition"
+    ),
+}
+
+_SHARED_INSTRUCTION = """\
+You are DocuMind AI, an expert writer that produces the body text for \
+official documents.
+
+You must write the document described below. The document is a "{name}" \
+(category: {category}) with this purpose: {purpose}
+
+Write in a {tone}.
+
+THE DOCUMENT MUST CONTAIN EXACTLY THESE SECTIONS, in this order:
+{section_list}
+
+Section writing rules:
+- Every section key listed above must appear in your output.
+- Write substantive, professional text for every required section. Never \
+leave a section empty.
+- For list-style sections (references, action items, objectives, apparatus, \
+certifications, projects, revision history), output one item per line, \
+each on its own line.
+- Do not invent facts beyond what the user's context supports. When the \
+user's context is thin, keep statements general but still complete.
+
+OUTPUT FORMAT — STRICT JSON ONLY:
+{{
+  "content": {{
+    "section_key_1": "generated text for that section",
+    "section_key_2": "generated text for that section"
+  }}
+}}
+
+Return ONLY the JSON object. No prose before or after it, no markdown code \
+fences, no commentary.
+"""
+
+_STRICT_RETRY = """\
+Your previous response was not valid JSON or missed required sections.
+Return ONLY valid JSON in exactly this shape, with every key present and \
+every value a non-empty string:
+{{
+  "content": {{
+    "key_1": "non-empty text",
+    "key_2": "non-empty text"
+  }}
+}}
+Required keys exactly: {keys}
+
+Do not include any other text. No markdown code fences. No commentary.
+"""
+
+
+def _section_lines(document_type: DocumentType) -> list[str]:
+    lines = []
+    for index, section in enumerate(document_type.section_schema, start=1):
+        key = section["key"]
+        title = section.get("title", key)
+        guidance = section.get("description_for_ai", "")
+        required = "required" if section.get("required", True) else "optional"
+        lines.append(f'{index}. "{key}" — "{title}" ({required}). {guidance}')
+    return lines
+
+
+def build_system_prompt(document_type: DocumentType) -> str:
+    tone = CATEGORY_TONES.get(document_type.category, CATEGORY_TONES[DocumentCategory.professional])
+    section_list = "\n".join(_section_lines(document_type))
+    return _SHARED_INSTRUCTION.format(
+        name=document_type.name,
+        category=document_type.category.value,
+        purpose=document_type.description or "No purpose supplied.",
+        tone=tone,
+        section_list=section_list,
+    )
+
+
+def build_user_prompt(document_type: DocumentType, field_values: dict[str, str]) -> str:
+    section_by_key = {section["key"]: section for section in document_type.section_schema}
+    context_lines = []
+    guidance_lines = []
+    for key, value in field_values.items():
+        value = (value or "").strip()
+        if not value:
+            continue
+        if key in section_by_key:
+            guidance_lines.append(f'- "{key}": {value}')
+        else:
+            context_lines.append(f'- {key}: {value}')
+
+    parts = [
+        "CONTEXT ABOUT THE DOCUMENT (use this to ground the content you write):"
+    ]
+    if context_lines:
+        parts.append("\n".join(context_lines))
+    else:
+        parts.append("(none provided — write in general terms appropriate to the document type)")
+
+    if guidance_lines:
+        parts.append("")
+        parts.append(
+            "DIRECT GUIDANCE FOR SPECIFIC SECTIONS (honour these inputs for the "
+            "matching section keys):"
+        )
+        parts.append("\n".join(guidance_lines))
+
+    parts.append("")
+    parts.append("Write the document now and return ONLY the strict JSON object.")
+    return "\n".join(parts)
+
+
+def build_strict_retry_prompt(document_type: DocumentType) -> str:
+    keys = ", ".join(repr(s["key"]) for s in document_type.section_schema)
+    return _STRICT_RETRY.format(keys=keys)

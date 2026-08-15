@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
-from app.routes import auth, document_types, users
+from app.routes import auth, document_types, documents, users
 
 app = FastAPI(
     title="DocuMind AI",
@@ -21,6 +21,7 @@ app.add_middleware(
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(document_types.router)
+app.include_router(documents.router)
 
 
 @app.get("/health")
