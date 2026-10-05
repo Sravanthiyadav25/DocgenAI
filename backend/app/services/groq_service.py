@@ -16,6 +16,8 @@ from groq import (
 from app.core.config import settings
 from app.models.document_type import DocumentType
 from app.services.prompt_blueprints import (
+    build_section_regenerate_system_prompt,
+    build_section_regenerate_user_prompt,
     build_strict_retry_prompt,
     build_structure_proposal_strict_retry_prompt,
     build_structure_proposal_system_prompt,
@@ -249,6 +251,57 @@ class GroqService:
                 "The AI model returned an invalid structure after retrying"
             ),
         )
+
+    async def regenerate_section(
+        self,
+        *,
+        current_text: str,
+        instruction: str,
+        document_title: str,
+        section_title: str,
+        other_section_titles: list[str],
+    ) -> str:
+        """Rewrite a single section based on the user's instruction.
+
+        Returns the rewritten text. Raises GroqServiceError on failure.
+        """
+        system_prompt = build_section_regenerate_system_prompt()
+        user_prompt = build_section_regenerate_user_prompt(
+            document_title=document_title,
+            section_title=section_title,
+            current_text=current_text,
+            other_section_titles=other_section_titles,
+            instruction=instruction,
+        )
+        strict_retry = (
+            "Your previous response was not valid JSON or was missing the "
+            '"text" key. Return ONLY valid JSON in exactly this shape:\n'
+            '{"text": "the rewritten section text here"}\n'
+            "Do not include any other text."
+        )
+
+        for attempt, strict in enumerate((False, True), start=1):
+            try:
+                prompt = user_prompt
+                if strict:
+                    prompt = f"{user_prompt}\n\n{strict_retry}"
+                raw = await self._chat(system_prompt, prompt, strict=strict)
+                parsed = extract_json(raw)
+                text = parsed.get("text")
+                if not isinstance(text, str) or not text.strip():
+                    raise ValueError("Response missing non-empty 'text' key")
+                return text.strip()
+            except ValueError as exc:
+                if attempt == 2:
+                    raise GroqServiceError(
+                        502,
+                        "The AI model returned invalid content after retrying",
+                    ) from exc
+                logger.warning(
+                    "Section regen invalid on attempt %s: %s", attempt, exc
+                )
+
+        raise GroqServiceError(502, "The AI model returned invalid content after retrying")  # pragma: no cover
 
 
 groq_service = GroqService()

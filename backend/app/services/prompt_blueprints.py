@@ -197,3 +197,50 @@ def build_structure_proposal_user_prompt(title: str, description: str) -> str:
 
 def build_structure_proposal_strict_retry_prompt() -> str:
     return _STRUCTURE_PROPOSAL_STRICT_RETRY
+
+
+_SECTION_REGEN_SYSTEM = """\
+You are DocuMind AI, an expert document editor. The user wants you to rewrite \
+a single section of an existing document following their instruction.
+
+You must rewrite ONLY the specified section. Do not write any other sections. \
+Return the rewritten text as a JSON object with a single "text" key.
+
+Rules:
+- Follow the user's instruction precisely (e.g. "make it shorter", "make it more formal").
+- Preserve the core meaning and facts unless the instruction says otherwise.
+- Match the tone and style of the surrounding document.
+- Return substantive, professional text — do not leave the section empty.
+
+OUTPUT FORMAT — STRICT JSON ONLY:
+{{
+  "text": "the rewritten section text here"
+}}
+
+Return ONLY the JSON object. No prose before or after it, no markdown code \
+fences, no commentary.
+"""
+
+
+def build_section_regenerate_system_prompt() -> str:
+    return _SECTION_REGEN_SYSTEM
+
+
+def build_section_regenerate_user_prompt(
+    *,
+    document_title: str,
+    section_title: str,
+    current_text: str,
+    other_section_titles: list[str],
+    instruction: str,
+) -> str:
+    other_sections_block = ", ".join(other_section_titles) if other_section_titles else "(none)"
+    return (
+        f"DOCUMENT TITLE: {document_title}\n\n"
+        f"SECTION TO REWRITE: {section_title}\n\n"
+        f"OTHER SECTIONS IN THIS DOCUMENT (for context only — do not edit these): "
+        f"{other_sections_block}\n\n"
+        f"CURRENT SECTION TEXT:\n{current_text}\n\n"
+        f"USER INSTRUCTION: {instruction}\n\n"
+        "Rewrite the section now and return ONLY the strict JSON object."
+    )

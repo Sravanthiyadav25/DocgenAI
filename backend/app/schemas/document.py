@@ -46,3 +46,53 @@ class DocumentOut(BaseModel):
     docx_path: str | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class DocumentListItemOut(DocumentOut):
+    document_type_name: str | None = None
+
+
+class DocumentTypeRef(BaseModel):
+    id: uuid.UUID
+    name: str
+    category: str
+    sections: list[SectionSchemaItem]
+
+
+class DocumentDetailOut(DocumentOut):
+    document_type: DocumentTypeRef | None = None
+    version_count: int | None = None
+
+
+class DocumentUpdateRequest(BaseModel):
+    content_json: dict = Field(..., description='{"content": {"key": "text", ...}}')
+
+
+class SectionRegenerateRequest(BaseModel):
+    section_key: str = Field(min_length=1, max_length=100)
+    instruction: str = Field(min_length=1, max_length=1000)
+
+
+class SectionRegenerateOut(BaseModel):
+    section_key: str
+    text: str
+
+
+class VersionListItemOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    version_number: int
+    edited_by: uuid.UUID | None = None
+    changed_sections: list[str] = []
+    created_at: datetime
+
+
+class VersionDetailOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    version_number: int
+    content_json: dict | None = None
+    edited_by: uuid.UUID | None = None
+    created_at: datetime

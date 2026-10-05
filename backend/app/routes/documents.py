@@ -14,11 +14,19 @@ from app.models.version import DocumentVersion
 from app.schemas.document import (
     CustomConfirmRequest,
     CustomProposeRequest,
+    DocumentDetailOut,
     DocumentGenerateRequest,
+    DocumentListItemOut,
     DocumentOut,
+    DocumentTypeRef,
+    DocumentUpdateRequest,
+    SectionRegenerateOut,
+    SectionRegenerateRequest,
     StructureProposalOut,
+    VersionDetailOut,
+    VersionListItemOut,
 )
-from app.schemas.document_type import SectionSchemaItem
+from app.schemas.document_type import SectionSchemaItem, sections_from_schema
 from app.services.docx_builder import build_document_docx
 from app.services.groq_service import GroqServiceError, groq_service
 
@@ -194,6 +202,55 @@ async def confirm_custom_document(
     return DocumentOut.model_validate(document)
 
 
+@router.get("", response_model=list[DocumentListItemOut])
+async def list_documents(
+    db: AsyncSession = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
+) -> list[DocumentListItemOut]:
+    rows = (
+        await db.execute(
+            select(Document, DocumentType)
+            .join(DocumentType, Document.document_type_id == DocumentType.id)
+            .where(Document.user_id == current_user.id)
+            .order_by(Document.created_at.desc())
+        )
+    ).all()
+    items = []
+    for document, document_type in rows:
+        item = DocumentListItemOut.model_validate(document)
+        item.document_type_name = document_type.name
+        items.append(item)
+    return items
+
+
+@router.get("/{document_id}", response_model=DocumentDetailOut)
+async def get_document(
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
+) -> DocumentDetailOut:
+    document = await db.get(Document, document_id)
+    if document is None or document.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    document_type = await db.get(DocumentType, document.document_type_id)
+    detail = DocumentDetailOut.model_validate(document)
+    if document_type is not None:
+        detail.document_type = DocumentTypeRef(
+            id=document_type.id,
+            name=document_type.name,
+            category=document_type.category.value,
+            sections=sections_from_schema(document_type.section_schema),
+        )
+    version_count = (
+        await db.execute(
+            select(DocumentVersion).where(DocumentVersion.document_id == document.id)
+        )
+    ).scalars().all()
+    detail.version_count = len(version_count)
+    return detail
+
+
 @router.post("/{document_id}/export")
 async def export_document(
     document_id: uuid.UUID,
@@ -225,3 +282,218 @@ async def export_document(
         media_type=DOCX_MEDIA_TYPE,
         filename=f"{document.title.strip() or 'document'}.docx",
     )
+
+
+async def _get_owned_document(
+    document_id: uuid.UUID,
+    db: AsyncSession,
+    current_user: User,
+) -> Document:
+    """Fetch a document owned by the current user, or raise 404."""
+    document = await db.get(Document, document_id)
+    if document is None or document.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return document
+
+
+def _content_changed_sections(
+    old_content: dict | None, new_content: dict | None
+) -> list[str]:
+    """Compare two content_json payloads and return section keys that differ."""
+    old_sections = (old_content or {}).get("content", {})
+    new_sections = (new_content or {}).get("content", {})
+    all_keys = set(old_sections.keys()) | set(new_sections.keys())
+    return sorted(
+        k for k in all_keys if old_sections.get(k) != new_sections.get(k)
+    )
+
+
+@router.put(
+    "/{document_id}",
+    response_model=DocumentOut,
+)
+async def update_document(
+    document_id: uuid.UUID,
+    payload: DocumentUpdateRequest,
+    db: AsyncSession = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
+) -> DocumentOut:
+    document = await _get_owned_document(document_id, db, current_user)
+
+    new_content = payload.content_json
+    if not isinstance(new_content, dict) or not isinstance(
+        new_content.get("content"), dict
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="content_json must contain a 'content' key with a dict of section texts",
+        )
+
+    bad_keys = [
+        key
+        for key, value in new_content["content"].items()
+        if not isinstance(key, str) or not isinstance(value, str)
+    ]
+    if bad_keys:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Section keys and texts must be strings. Invalid: {bad_keys[:5]}",
+        )
+
+    document.content_json = new_content
+
+    max_version = (
+        await db.execute(
+            select(DocumentVersion.version_number)
+            .where(DocumentVersion.document_id == document.id)
+            .order_by(DocumentVersion.version_number.desc())
+            .limit(1)
+        )
+    ).scalar_one()
+
+    db.add(
+        DocumentVersion(
+            document_id=document.id,
+            version_number=max_version + 1,
+            content_json=new_content,
+            edited_by=current_user.id,
+        )
+    )
+
+    document_type = await db.get(DocumentType, document.document_type_id)
+    if document_type is not None and current_user is not None:
+        try:
+            path = build_document_docx(document, document_type, current_user)
+            document.docx_path = str(path.resolve())
+        except Exception:  # noqa: BLE001
+            import logging
+
+            logging.getLogger(__name__).exception(
+                "Failed to rebuild docx for document %s", document.id
+            )
+
+    await db.commit()
+    await db.refresh(document)
+    return DocumentOut.model_validate(document)
+
+
+@router.post(
+    "/{document_id}/regenerate-section",
+    response_model=SectionRegenerateOut,
+)
+async def regenerate_section(
+    document_id: uuid.UUID,
+    payload: SectionRegenerateRequest,
+    db: AsyncSession = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
+) -> SectionRegenerateOut:
+    document = await _get_owned_document(document_id, db, current_user)
+
+    document_type = await db.get(DocumentType, document.document_type_id)
+    if document_type is None:
+        raise HTTPException(status_code=404, detail="Document type not found")
+
+    section_keys = [s["key"] for s in document_type.section_schema]
+    if payload.section_key not in section_keys:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid section_key '{payload.section_key}'. "
+            f"Valid keys: {', '.join(section_keys)}",
+        )
+
+    content = {}
+    if document.content_json and isinstance(document.content_json, dict):
+        content = document.content_json.get("content", {})
+
+    current_text = content.get(payload.section_key, "")
+    section_title = next(
+        (s["title"] for s in document_type.section_schema if s["key"] == payload.section_key),
+        payload.section_key,
+    )
+    other_titles = [
+        s["title"] for s in document_type.section_schema if s["key"] != payload.section_key
+    ]
+
+    try:
+        new_text = await groq_service.regenerate_section(
+            current_text=current_text,
+            instruction=payload.instruction,
+            document_title=document.title,
+            section_title=section_title,
+            other_section_titles=other_titles,
+        )
+    except GroqServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    return SectionRegenerateOut(section_key=payload.section_key, text=new_text)
+
+
+@router.get(
+    "/{document_id}/versions",
+    response_model=list[VersionListItemOut],
+)
+async def list_versions(
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
+) -> list[VersionListItemOut]:
+    document = await _get_owned_document(document_id, db, current_user)
+
+    versions = (
+        await db.execute(
+            select(DocumentVersion)
+            .where(DocumentVersion.document_id == document.id)
+            .order_by(DocumentVersion.version_number.desc())
+        )
+    ).scalars().all()
+
+    result: list[VersionListItemOut] = []
+    prev_content: dict | None = None
+    for version in reversed(versions):
+        # The oldest version is the baseline: nothing changed "before" it, so
+        # reporting every section as changed would be misleading.
+        changed = (
+            []
+            if prev_content is None
+            else _content_changed_sections(prev_content, version.content_json)
+        )
+        result.append(
+            VersionListItemOut(
+                id=version.id,
+                version_number=version.version_number,
+                edited_by=version.edited_by,
+                changed_sections=changed,
+                created_at=version.created_at,
+            )
+        )
+        prev_content = version.content_json
+
+    result.reverse()
+    return result
+
+
+@router.get(
+    "/{document_id}/versions/{version_number}",
+    response_model=VersionDetailOut,
+)
+async def get_version(
+    document_id: uuid.UUID,
+    version_number: int,
+    db: AsyncSession = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
+) -> VersionDetailOut:
+    await _get_owned_document(document_id, db, current_user)
+
+    version = (
+        await db.execute(
+            select(DocumentVersion).where(
+                DocumentVersion.document_id == document_id,
+                DocumentVersion.version_number == version_number,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if version is None:
+        raise HTTPException(status_code=404, detail="Version not found")
+
+    return VersionDetailOut.model_validate(version)
