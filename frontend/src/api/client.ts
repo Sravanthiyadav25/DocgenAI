@@ -3,6 +3,16 @@ import type { TokenResponse } from "../types";
 
 const API_BASE = "/api";
 
+/**
+ * Absolute URL for a backend WebSocket, routed through the same origin so
+ * the dev-server and nginx proxies can forward it. `/ws` is NOT under `/api`,
+ * so it is used verbatim.
+ */
+export function buildWebSocketUrl(path: string, token: string): string {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}${path}?token=${encodeURIComponent(token)}`;
+}
+
 export const TOKEN_KEYS = {
   access: "documind.access_token",
   refresh: "documind.refresh_token",

@@ -1,0 +1,46 @@
+import { api } from "../api/client";
+
+const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+/**
+ * Characters that browsers or filesystems reject in a download filename.
+ * Includes C0 control characters.
+ */
+const UNSAFE_FILENAME = /[\\/:*?"<>|\u0000-\u001f]/g;
+
+/** Builds a safe `.docx` filename from a document title. */
+export function docxFilename(title: string | null | undefined): string {
+  const base = (title ?? "").trim().replace(UNSAFE_FILENAME, "").trim();
+  const safe = base.length > 0 ? base.slice(0, 120) : "document";
+  return `${safe}.docx`;
+}
+
+/**
+ * Requests the DOCX export and triggers a browser download.
+ *
+ * The export endpoint is `POST /documents/{id}/export?format=docx` and only
+ * supports `docx` — there is no PDF export.
+ */
+export async function downloadDocumentDocx(
+  documentId: string,
+  title: string | null | undefined,
+): Promise<void> {
+  const response = await api.post(`/documents/${documentId}/export?format=docx`, null, {
+    responseType: "blob",
+  });
+
+  const blob = new Blob([response.data], { type: DOCX_MIME });
+  const url = URL.createObjectURL(blob);
+  try {
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = docxFilename(title);
+    anchor.rel = "noopener";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  } finally {
+    // Give the browser a tick to start the download before releasing the blob.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}

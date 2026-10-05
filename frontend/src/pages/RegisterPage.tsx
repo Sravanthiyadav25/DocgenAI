@@ -2,9 +2,11 @@ import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { apiErrorMessage } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
+import { useToast } from "../components/Toast";
 
 export default function RegisterPage() {
   const { signup } = useAuth();
+  const toast = useToast();
   const navigate = useNavigate();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -18,10 +20,18 @@ export default function RegisterPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await signup({ name, email, password, org_name: orgName.trim() || undefined });
+      const user = await signup({
+        name,
+        email,
+        password,
+        org_name: orgName.trim() || undefined,
+      });
+      toast.success(`Account created. Welcome, ${user.name}.`);
       navigate("/", { replace: true });
     } catch (err) {
-      setError(apiErrorMessage(err));
+      const message = apiErrorMessage(err);
+      setError(message);
+      toast.error(message);
     } finally {
       setSubmitting(false);
     }

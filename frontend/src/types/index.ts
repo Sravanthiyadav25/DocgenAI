@@ -61,3 +61,78 @@ export interface TokenResponse {
   token_type: string;
   user: User;
 }
+
+export interface GenerateRequest {
+  document_type_id: string;
+  title: string;
+  field_values: Record<string, string>;
+}
+
+export interface DocumentOut {
+  id: string;
+  document_type_id: string;
+  title: string;
+  status: string;
+  content_json: { content: Record<string, string> } | null;
+  docx_path: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DocumentListItemOut extends DocumentOut {
+  document_type_name: string | null;
+}
+
+export interface DocumentTypeRef {
+  id: string;
+  name: string;
+  category: string;
+  sections: SectionSchemaItem[];
+}
+
+export interface DocumentDetailOut extends DocumentOut {
+  document_type: DocumentTypeRef | null;
+  version_count: number | null;
+}
+
+export interface VersionListItem {
+  id: string;
+  version_number: number;
+  edited_by: string | null;
+  changed_sections: string[];
+  created_at: string;
+}
+
+export interface VersionDetail {
+  id: string;
+  version_number: number;
+  content_json: { content: Record<string, string> } | null;
+  edited_by: string | null;
+  created_at: string;
+}
+
+export interface SectionRegenerateResponse {
+  section_key: string;
+  text: string;
+}
+
+export interface Comment {
+  id: string;
+  document_id: string;
+  section_key: string | null;
+  user_id: string;
+  user_name: string | null;
+  comment_text: string;
+  created_at: string;
+}
+
+export interface PresenceViewer {
+  user_id: string;
+  user_name: string;
+}
+
+export interface PresenceMessage {
+  type: "presence";
+  count: number;
+  viewers: PresenceViewer[];
+}

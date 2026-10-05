@@ -1,16 +1,35 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 import Layout from "./components/Layout";
+import PageTransition from "./components/PageTransition";
 import ProtectedRoute from "./components/ProtectedRoute";
 import DashboardPage from "./pages/DashboardPage";
 import DocumentTypesPage from "./pages/DocumentTypesPage";
+import DocumentsPage from "./pages/DocumentsPage";
+import DocumentViewerPage from "./pages/DocumentViewerPage";
+import GenerateDocumentPage from "./pages/GenerateDocumentPage";
 import LoginPage from "./pages/LoginPage";
 import RegisterPage from "./pages/RegisterPage";
+import VersionHistoryPage from "./pages/VersionHistoryPage";
 
 export default function App() {
   return (
     <Routes>
-      <Route path="/login" element={<LoginPage />} />
-      <Route path="/register" element={<RegisterPage />} />
+      <Route
+        path="/login"
+        element={
+          <PageTransition>
+            <LoginPage />
+          </PageTransition>
+        }
+      />
+      <Route
+        path="/register"
+        element={
+          <PageTransition>
+            <RegisterPage />
+          </PageTransition>
+        }
+      />
       <Route
         element={
           <ProtectedRoute>
@@ -20,6 +39,10 @@ export default function App() {
       >
         <Route path="/" element={<DashboardPage />} />
         <Route path="/document-types" element={<DocumentTypesPage />} />
+        <Route path="/document-types/:id/generate" element={<GenerateDocumentPage />} />
+        <Route path="/documents" element={<DocumentsPage />} />
+        <Route path="/documents/:id" element={<DocumentViewerPage />} />
+        <Route path="/documents/:id/versions" element={<VersionHistoryPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
