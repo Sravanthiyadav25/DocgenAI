@@ -70,6 +70,7 @@ export interface GenerateRequest {
 
 export interface DocumentOut {
   id: string;
+  user_id: string;
   document_type_id: string;
   title: string;
   status: string;
@@ -135,4 +136,23 @@ export interface PresenceMessage {
   type: "presence";
   count: number;
   viewers: PresenceViewer[];
+}
+
+export type ApprovalAction = "submitted" | "approved" | "rejected";
+
+export interface Approval {
+  id: string;
+  document_id: string;
+  reviewer_id: string;
+  reviewer_name: string | null;
+  action: ApprovalAction;
+  remarks: string | null;
+  created_at: string;
+}
+
+export interface ReviewQueueItem extends DocumentListItemOut {
+  owner_id: string | null;
+  owner_name: string | null;
+  owner_email: string | null;
+  submitted_at: string | null;
 }

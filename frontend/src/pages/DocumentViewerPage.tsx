@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, apiErrorMessage } from "../api/client";
+import { listApprovals, submitDocument } from "../api/documents";
 import CommentsPanel from "../components/CommentsPanel";
 import { useToast } from "../components/Toast";
+import { AlertCircle, Check, Clock } from "../components/icons";
+import { ConfirmDialog } from "../components/ui/Controls";
 import { useAuth } from "../auth/AuthContext";
 import { usePresence } from "../hooks/usePresence";
 import type {
+  Approval,
+  ApprovalAction,
   DocumentDetailOut,
   SectionRegenerateResponse,
   SectionSchemaItem,
 } from "../types";
+import { formatDateTime } from "../utils/date";
 import { downloadDocumentDocx } from "../utils/download";
 
 const STATUS_LABELS: Record<string, string> = {
@@ -17,6 +23,18 @@ const STATUS_LABELS: Record<string, string> = {
   submitted: "Submitted",
   reviewed: "Reviewed",
   approved: "Approved",
+};
+
+const APPROVAL_LABELS: Record<ApprovalAction, string> = {
+  submitted: "Submitted for review",
+  approved: "Approved",
+  rejected: "Rejected",
+};
+
+const APPROVAL_ICONS: Record<ApprovalAction, typeof Clock> = {
+  submitted: Clock,
+  approved: Check,
+  rejected: AlertCircle,
 };
 
 export default function DocumentViewerPage() {
@@ -45,13 +63,22 @@ export default function DocumentViewerPage() {
   // Version info
   const [versionCount, setVersionCount] = useState<number>(0);
 
+  // Approval workflow state
+  const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
+
   const loadDocument = useCallback(async () => {
     if (!id) return;
     setLoading(true);
     setError(null);
     try {
-      const { data } = await api.get<DocumentDetailOut>(`/documents/${id}`);
+      const [{ data }, history] = await Promise.all([
+        api.get<DocumentDetailOut>(`/documents/${id}`),
+        listApprovals(id).catch(() => [] as Approval[]),
+      ]);
       setDoc(data);
+      setApprovals(history);
       setVersionCount(data.version_count ?? 0);
       const content = data.content_json?.content ?? {};
       setEditedContent(content);
@@ -182,6 +209,24 @@ export default function DocumentViewerPage() {
     }
   }
 
+  async function handleSubmit() {
+    if (!id || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await submitDocument(id);
+      setConfirmSubmitOpen(false);
+      await loadDocument();
+      toast.success("Document submitted for review.");
+    } catch (err) {
+      const message = apiErrorMessage(err);
+      setError(message);
+      toast.error(message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   if (loading) {
     return (
       <div className="page">
@@ -218,6 +263,11 @@ export default function DocumentViewerPage() {
     month: "long",
     day: "numeric",
   }) : "";
+
+  const isOwner = !!user && !!doc && doc.user_id === user.id;
+  const isAdmin = user?.role === "admin";
+  const locked = doc?.status === "submitted" || doc?.status === "approved";
+  const latestRejection = [...approvals].reverse().find((a) => a.action === "rejected");
 
   return (
     <div className="page viewer-page">
@@ -264,9 +314,31 @@ export default function DocumentViewerPage() {
             </>
           ) : (
             <>
-              <button type="button" className="btn" onClick={enterEditMode}>
-                Edit
-              </button>
+              {isOwner && doc?.status === "draft" && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setConfirmSubmitOpen(true)}
+                  disabled={submitting}
+                >
+                  {submitting ? "Submitting..." : "Submit for Review"}
+                </button>
+              )}
+              {isOwner && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={enterEditMode}
+                  disabled={locked}
+                  title={
+                    locked
+                      ? "This document is read-only while it is under review or approved."
+                      : undefined
+                  }
+                >
+                  Edit
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-primary"
@@ -286,6 +358,32 @@ export default function DocumentViewerPage() {
           )}
         </div>
       </div>
+
+      {locked && (
+        <div
+          className={`alert ${
+            doc?.status === "approved" ? "alert-success" : "alert-info"
+          }`}
+        >
+          {doc?.status === "approved" ? (
+            <>This document has been approved and is now read-only.</>
+          ) : isAdmin ? (
+            <>
+              This document is awaiting review. Approve or reject it from the{" "}
+              <Link to="/admin/review-queue">Review Queue</Link>.
+            </>
+          ) : (
+            <>This document is under review and is read-only until a decision is made.</>
+          )}
+        </div>
+      )}
+
+      {isOwner && latestRejection && doc?.status === "draft" && (
+        <div className="alert alert-error">
+          <strong>Rejected:</strong>{" "}
+          {latestRejection.remarks?.trim() || "No remarks were provided."}
+        </div>
+      )}
 
       <div className="viewer-body">
         {orderedKeys.length === 0 && (
@@ -368,6 +466,50 @@ export default function DocumentViewerPage() {
           );
         })}
 
+        <section className="approval-panel">
+          <div className="approval-panel-head">
+            <h2>Approval History</h2>
+            <span className="muted">
+              {approvals.length} event{approvals.length === 1 ? "" : "s"}
+            </span>
+          </div>
+          {approvals.length === 0 ? (
+            <p className="muted">
+              This document has not been submitted for review yet.
+            </p>
+          ) : (
+            <ol className="approval-list">
+              {approvals.map((entry) => {
+                const Icon = APPROVAL_ICONS[entry.action];
+                return (
+                  <li
+                    key={entry.id}
+                    className={`approval-item approval-${entry.action}`}
+                  >
+                    <span className="approval-item-icon" aria-hidden="true">
+                      <Icon size={16} />
+                    </span>
+                    <div className="approval-item-body">
+                      <div className="approval-item-line">
+                        <strong>{APPROVAL_LABELS[entry.action]}</strong>
+                        <span className="muted">
+                          by {entry.reviewer_name ?? "Unknown reviewer"}
+                        </span>
+                        <span className="muted">
+                          {formatDateTime(entry.created_at)}
+                        </span>
+                      </div>
+                      {entry.remarks?.trim() && (
+                        <p className="approval-remarks">{entry.remarks}</p>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+        </section>
+
         {id && (
           <CommentsPanel
             documentId={id}
@@ -379,6 +521,15 @@ export default function DocumentViewerPage() {
           />
         )}
       </div>
+
+      <ConfirmDialog
+        open={confirmSubmitOpen}
+        title="Submit for review"
+        message="Submit this document to an admin for review? You will not be able to edit it until a decision is made."
+        confirmLabel={submitting ? "Submitting..." : "Submit for Review"}
+        onConfirm={handleSubmit}
+        onCancel={() => setConfirmSubmitOpen(false)}
+      />
     </div>
   );
 }

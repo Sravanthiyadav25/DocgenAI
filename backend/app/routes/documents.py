@@ -6,12 +6,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
-from app.core.deps import get_current_user
+from app.core.deps import get_current_admin, get_current_user
+from app.models.approval import Approval, ApprovalStatus
 from app.models.document import Document, DocumentStatus
 from app.models.document_type import DocumentCategory, DocumentType
-from app.models.user import User
+from app.models.user import Role, User
 from app.models.version import DocumentVersion
 from app.schemas.document import (
+    ApprovalOut,
+    ApproveRequest,
     CustomConfirmRequest,
     CustomProposeRequest,
     DocumentDetailOut,
@@ -20,6 +23,8 @@ from app.schemas.document import (
     DocumentOut,
     DocumentTypeRef,
     DocumentUpdateRequest,
+    RejectRequest,
+    ReviewQueueItemOut,
     SectionRegenerateOut,
     SectionRegenerateRequest,
     StructureProposalOut,
@@ -35,6 +40,65 @@ router = APIRouter(prefix="/documents", tags=["documents"])
 DOCX_MEDIA_TYPE = (
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 )
+
+_EDIT_BLOCKED_STATUSES = {DocumentStatus.submitted, DocumentStatus.approved}
+
+_APPROVAL_ACTIONS = {
+    ApprovalStatus.pending: "submitted",
+    ApprovalStatus.approved: "approved",
+    ApprovalStatus.rejected: "rejected",
+}
+
+
+def _ensure_editable(document: Document) -> None:
+    """Reject edits while a document is under review or approved."""
+    if document.status in _EDIT_BLOCKED_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Document cannot be edited while it is {document.status.value}. "
+                "It must be a draft to edit."
+            ),
+        )
+
+
+async def _get_document_or_404(
+    document_id: uuid.UUID,
+    db: AsyncSession,
+) -> Document:
+    document = await db.get(Document, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return document
+
+
+async def _get_visible_document(
+    document_id: uuid.UUID,
+    db: AsyncSession,
+    current_user: User,
+) -> Document:
+    """Fetch a document the user may read: its owner or an admin reviewer."""
+    document = await _get_document_or_404(document_id, db)
+    if document.user_id != current_user.id and current_user.role != Role.admin:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return document
+
+
+def _add_approval_event(
+    db: AsyncSession,
+    document: Document,
+    actor: User,
+    approval_status: ApprovalStatus,
+    remarks: str | None = None,
+) -> Approval:
+    approval = Approval(
+        document_id=document.id,
+        reviewer_id=actor.id,
+        status=approval_status,
+        remarks=remarks,
+    )
+    db.add(approval)
+    return approval
 
 
 def _clean_field_values(field_values: dict[str, str]) -> dict[str, str]:
@@ -223,15 +287,58 @@ async def list_documents(
     return items
 
 
+@router.get("/review-queue", response_model=list[ReviewQueueItemOut])
+async def review_queue(
+    db: AsyncSession = Depends(get_db_session),
+    _: User = Depends(get_current_admin),
+) -> list[ReviewQueueItemOut]:
+    """All documents awaiting review, newest submission first."""
+    rows = (
+        await db.execute(
+            select(Document, DocumentType, User)
+            .join(DocumentType, Document.document_type_id == DocumentType.id)
+            .join(User, Document.user_id == User.id)
+            .where(Document.status == DocumentStatus.submitted)
+        )
+    ).all()
+
+    document_ids = [document.id for document, _, _ in rows]
+    submitted_at_by_document: dict[uuid.UUID, object] = {}
+    if document_ids:
+        pending_events = (
+            await db.execute(
+                select(Approval).where(
+                    Approval.document_id.in_(document_ids),
+                    Approval.status == ApprovalStatus.pending,
+                )
+            )
+        ).scalars().all()
+        for event in pending_events:
+            previous = submitted_at_by_document.get(event.document_id)
+            if previous is None or event.created_at > previous:
+                submitted_at_by_document[event.document_id] = event.created_at
+
+    items: list[ReviewQueueItemOut] = []
+    for document, document_type, owner in rows:
+        item = ReviewQueueItemOut.model_validate(document)
+        item.document_type_name = document_type.name
+        item.owner_id = owner.id
+        item.owner_name = owner.name
+        item.owner_email = owner.email
+        item.submitted_at = submitted_at_by_document.get(document.id)
+        items.append(item)
+
+    items.sort(key=lambda item: item.submitted_at or item.created_at, reverse=True)
+    return items
+
+
 @router.get("/{document_id}", response_model=DocumentDetailOut)
 async def get_document(
     document_id: uuid.UUID,
     db: AsyncSession = Depends(get_db_session),
     current_user: User = Depends(get_current_user),
 ) -> DocumentDetailOut:
-    document = await db.get(Document, document_id)
-    if document is None or document.user_id != current_user.id:
-        raise HTTPException(status_code=404, detail="Document not found")
+    document = await _get_visible_document(document_id, db, current_user)
 
     document_type = await db.get(DocumentType, document.document_type_id)
     detail = DocumentDetailOut.model_validate(document)
@@ -251,6 +358,111 @@ async def get_document(
     return detail
 
 
+@router.post("/{document_id}/submit", response_model=DocumentOut)
+async def submit_document(
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
+) -> DocumentOut:
+    """Submit an owned draft for admin review."""
+    document = await _get_owned_document(document_id, db, current_user)
+    if document.status != DocumentStatus.draft:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only draft documents can be submitted for review",
+        )
+
+    _add_approval_event(db, document, current_user, ApprovalStatus.pending)
+    document.status = DocumentStatus.submitted
+    await db.commit()
+    await db.refresh(document)
+    return DocumentOut.model_validate(document)
+
+
+@router.post("/{document_id}/approve", response_model=DocumentOut)
+async def approve_document(
+    document_id: uuid.UUID,
+    payload: ApproveRequest,
+    db: AsyncSession = Depends(get_db_session),
+    current_user: User = Depends(get_current_admin),
+) -> DocumentOut:
+    """Approve a submitted document. Admins cannot approve their own work."""
+    document = await _get_document_or_404(document_id, db)
+    if document.user_id == current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You cannot approve or reject your own document",
+        )
+    if document.status != DocumentStatus.submitted:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only submitted documents can be approved",
+        )
+
+    _add_approval_event(db, document, current_user, ApprovalStatus.approved, payload.remarks)
+    document.status = DocumentStatus.approved
+    await db.commit()
+    await db.refresh(document)
+    return DocumentOut.model_validate(document)
+
+
+@router.post("/{document_id}/reject", response_model=DocumentOut)
+async def reject_document(
+    document_id: uuid.UUID,
+    payload: RejectRequest,
+    db: AsyncSession = Depends(get_db_session),
+    current_user: User = Depends(get_current_admin),
+) -> DocumentOut:
+    """Reject a submitted document and return it to its owner as a draft."""
+    document = await _get_document_or_404(document_id, db)
+    if document.user_id == current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You cannot approve or reject your own document",
+        )
+    if document.status != DocumentStatus.submitted:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only submitted documents can be rejected",
+        )
+
+    _add_approval_event(db, document, current_user, ApprovalStatus.rejected, payload.remarks)
+    document.status = DocumentStatus.draft
+    await db.commit()
+    await db.refresh(document)
+    return DocumentOut.model_validate(document)
+
+
+@router.get("/{document_id}/approvals", response_model=list[ApprovalOut])
+async def list_approvals(
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
+) -> list[ApprovalOut]:
+    """Full approval history, visible to the owner and admins."""
+    document = await _get_visible_document(document_id, db, current_user)
+    rows = (
+        await db.execute(
+            select(Approval, User)
+            .join(User, Approval.reviewer_id == User.id)
+            .where(Approval.document_id == document.id)
+            .order_by(Approval.created_at.asc())
+        )
+    ).all()
+    return [
+        ApprovalOut(
+            id=approval.id,
+            document_id=approval.document_id,
+            reviewer_id=approval.reviewer_id,
+            reviewer_name=reviewer.name,
+            action=_APPROVAL_ACTIONS.get(approval.status, approval.status.value),
+            remarks=approval.remarks,
+            created_at=approval.created_at,
+        )
+        for approval, reviewer in rows
+    ]
+
+
 @router.post("/{document_id}/export")
 async def export_document(
     document_id: uuid.UUID,
@@ -264,15 +476,14 @@ async def export_document(
             detail=f"Unsupported export format: {format!r}. Only 'docx' is supported.",
         )
 
-    document = await db.get(Document, document_id)
-    if document is None or document.user_id != current_user.id:
-        raise HTTPException(status_code=404, detail="Document not found")
+    document = await _get_visible_document(document_id, db, current_user)
 
     document_type = await db.get(DocumentType, document.document_type_id)
     if document_type is None:
         raise HTTPException(status_code=404, detail="Document type not found")
 
-    path = build_document_docx(document, document_type, current_user)
+    owner = await db.get(User, document.user_id) or current_user
+    path = build_document_docx(document, document_type, owner)
     if document.docx_path != str(path.resolve()):
         document.docx_path = str(path.resolve())
         await db.commit()
@@ -319,6 +530,7 @@ async def update_document(
     current_user: User = Depends(get_current_user),
 ) -> DocumentOut:
     document = await _get_owned_document(document_id, db, current_user)
+    _ensure_editable(document)
 
     new_content = payload.content_json
     if not isinstance(new_content, dict) or not isinstance(
@@ -349,7 +561,7 @@ async def update_document(
             .order_by(DocumentVersion.version_number.desc())
             .limit(1)
         )
-    ).scalar_one()
+    ).scalar_one_or_none() or 0
 
     db.add(
         DocumentVersion(
@@ -388,6 +600,7 @@ async def regenerate_section(
     current_user: User = Depends(get_current_user),
 ) -> SectionRegenerateOut:
     document = await _get_owned_document(document_id, db, current_user)
+    _ensure_editable(document)
 
     document_type = await db.get(DocumentType, document.document_type_id)
     if document_type is None:

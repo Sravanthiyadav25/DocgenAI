@@ -30,6 +30,13 @@ export default function Navbar() {
   const location = useLocation();
 
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const navItems =
+    user?.role === "admin"
+      ? [
+          ...NAV_ITEMS,
+          { to: "/admin/review-queue", label: "Review Queue", end: false },
+        ]
+      : [...NAV_ITEMS];
   const {
     ref: menuRef,
     open: menuOpen,
@@ -81,7 +88,7 @@ export default function Navbar() {
         </NavLink>
 
         <nav className="nav" aria-label="Primary">
-          {NAV_ITEMS.map((item) => (
+          {navItems.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -213,7 +220,7 @@ export default function Navbar() {
                 </button>
               </div>
               <nav className="drawer-nav">
-                {NAV_ITEMS.map((item) => (
+                {navItems.map((item) => (
                   <NavLink
                     key={item.to}
                     to={item.to}

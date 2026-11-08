@@ -9,21 +9,23 @@ from app.core.deps import get_current_user
 from app.models.comment import Comment
 from app.models.document import Document
 from app.models.document_type import DocumentType
-from app.models.user import User
+from app.models.user import Role, User
 from app.schemas.comment import CommentCreate, CommentOut
 from app.schemas.document_type import sections_from_schema
 
 router = APIRouter(tags=["comments"])
 
 
-async def _get_owned_document(
+async def _get_visible_document(
     document_id: uuid.UUID,
     db: AsyncSession,
     current_user: User,
 ) -> Document:
-    """Fetch a document owned by the current user, or raise 404."""
+    """Fetch a document the user may comment on: its owner or an admin reviewer."""
     document = await db.get(Document, document_id)
-    if document is None or document.user_id != current_user.id:
+    if document is None or (
+        document.user_id != current_user.id and current_user.role != Role.admin
+    ):
         raise HTTPException(status_code=404, detail="Document not found")
     return document
 
@@ -62,7 +64,7 @@ async def create_comment(
     db: AsyncSession = Depends(get_db_session),
     current_user: User = Depends(get_current_user),
 ) -> CommentOut:
-    document = await _get_owned_document(document_id, db, current_user)
+    document = await _get_visible_document(document_id, db, current_user)
     if payload.section_key:
         await _validate_section_key(document, payload.section_key, db)
 
@@ -87,7 +89,7 @@ async def list_comments(
     db: AsyncSession = Depends(get_db_session),
     current_user: User = Depends(get_current_user),
 ) -> list[CommentOut]:
-    await _get_owned_document(document_id, db, current_user)
+    await _get_visible_document(document_id, db, current_user)
     rows = (
         await db.execute(
             select(Comment, User)
@@ -109,7 +111,7 @@ async def delete_comment(
     db: AsyncSession = Depends(get_db_session),
     current_user: User = Depends(get_current_user),
 ) -> None:
-    await _get_owned_document(document_id, db, current_user)
+    await _get_visible_document(document_id, db, current_user)
     comment = await db.get(Comment, comment_id)
     if comment is None or comment.document_id != document_id:
         raise HTTPException(status_code=404, detail="Comment not found")

@@ -39,6 +39,7 @@ class DocumentOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    user_id: uuid.UUID
     document_type_id: uuid.UUID
     title: str
     status: str
@@ -96,3 +97,49 @@ class VersionDetailOut(BaseModel):
     content_json: dict | None = None
     edited_by: uuid.UUID | None = None
     created_at: datetime
+
+
+class ApproveRequest(BaseModel):
+    remarks: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("remarks", mode="before")
+    @classmethod
+    def _strip_optional(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
+
+
+class RejectRequest(BaseModel):
+    remarks: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("remarks", mode="before")
+    @classmethod
+    def _strip_required(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("remarks")
+    @classmethod
+    def _require_remarks(cls, value: str) -> str:
+        if not value:
+            raise ValueError("remarks must not be empty")
+        return value
+
+
+class ApprovalOut(BaseModel):
+    id: uuid.UUID
+    document_id: uuid.UUID
+    reviewer_id: uuid.UUID
+    reviewer_name: str | None = None
+    action: str
+    remarks: str | None = None
+    created_at: datetime
+
+
+class ReviewQueueItemOut(DocumentListItemOut):
+    owner_id: uuid.UUID | None = None
+    owner_name: str | None = None
+    owner_email: str | None = None
+    submitted_at: datetime | None = None
