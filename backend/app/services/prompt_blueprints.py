@@ -244,3 +244,83 @@ def build_section_regenerate_user_prompt(
         f"USER INSTRUCTION: {instruction}\n\n"
         "Rewrite the section now and return ONLY the strict JSON object."
     )
+
+
+_SCANNER_SYSTEM = """\
+You are DocuMind AI, an expert document reviewer. You are given the extracted text \
+of a document and the section structure it is expected to follow. Evaluate the \
+writing quality only. Structural completeness is scored separately, so do not \
+report missing sections.
+
+Score each dimension from 0 to 100:
+- relevance: how well the content serves the stated document purpose and sections.
+- clarity: how understandable, specific and well-organised the writing is.
+- completeness: how well each present section develops its topic with substance.
+- tone_formatting: appropriateness of tone, register, consistency and formatting.
+
+Give specific, actionable issues and suggestions grounded in the supplied text. \
+If the text is strong, keep the lists short but never invent problems.
+
+OUTPUT FORMAT — STRICT JSON ONLY:
+{
+  "dimensions": {
+    "relevance": {"score": 0, "comment": "short explanation"},
+    "clarity": {"score": 0, "comment": "short explanation"},
+    "completeness": {"score": 0, "comment": "short explanation"},
+    "tone_formatting": {"score": 0, "comment": "short explanation"}
+  },
+  "issues": ["specific issue"],
+  "suggestions": ["concrete improvement"]
+}
+
+Return ONLY the JSON object. No prose before or after it, no markdown code \
+fences, no commentary.
+"""
+
+_SCANNER_STRICT_RETRY = """\
+Your previous response was not valid quality-review JSON.
+Return ONLY valid JSON in exactly this shape. Every dimension needs a numeric \
+score from 0 to 100 and a non-empty comment. Issues and suggestions must be \
+arrays of short strings.
+{
+  "dimensions": {
+    "relevance": {"score": 0, "comment": "..."},
+    "clarity": {"score": 0, "comment": "..."},
+    "completeness": {"score": 0, "comment": "..."},
+    "tone_formatting": {"score": 0, "comment": "..."}
+  },
+  "issues": ["..."],
+  "suggestions": ["..."]
+}
+Do not include any other text. No markdown code fences. No commentary.
+"""
+
+
+def build_scanner_system_prompt() -> str:
+    return _SCANNER_SYSTEM
+
+
+def build_scanner_strict_retry_prompt() -> str:
+    return _SCANNER_STRICT_RETRY
+
+
+def build_scanner_user_prompt(
+    extracted_text: str,
+    expected_sections: list[dict],
+    document_label: str,
+) -> str:
+    lines = []
+    for index, section in enumerate(expected_sections, start=1):
+        key = section.get("key", "")
+        title = section.get("title", key)
+        guidance = section.get("description_for_ai", "")
+        required = "required" if section.get("required", True) else "optional"
+        lines.append(f'{index}. "{key}" — "{title}" ({required}). {guidance}')
+    structure = "\n".join(lines) or "(no expected sections supplied)"
+    sample = extracted_text[:12000]
+    return (
+        f"DOCUMENT UNDER REVIEW: {document_label}\n\n"
+        f"EXPECTED SECTION STRUCTURE:\n{structure}\n\n"
+        f"EXTRACTED DOCUMENT TEXT:\n{sample}\n\n"
+        "Evaluate the writing quality now and return ONLY the strict JSON object."
+    )

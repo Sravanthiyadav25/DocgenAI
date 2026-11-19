@@ -200,3 +200,41 @@ export interface AnalyticsData {
   average_approval_hours: number | null;
   totals: AnalyticsTotals;
 }
+
+export interface ScanSection {
+  key: string;
+  title: string;
+  required: boolean;
+}
+
+export interface ScanQualityDimension {
+  score: number;
+  comment: string;
+}
+
+export interface ScanBreakdown {
+  structure_score: number;
+  quality_score: number;
+  sections_found: ScanSection[];
+  sections_missing: ScanSection[];
+  quality_dimensions: Record<string, ScanQualityDimension>;
+  ocr_confidence: number | null;
+  ocr_note: string | null;
+}
+
+export interface ScanFeedback {
+  issues: string[];
+  suggestions: string[];
+}
+
+export interface ScanOut {
+  id: string;
+  user_id: string;
+  document_type_id: string | null;
+  document_id: string | null;
+  filename: string;
+  score: number;
+  breakdown: ScanBreakdown;
+  feedback: ScanFeedback;
+  created_at: string;
+}

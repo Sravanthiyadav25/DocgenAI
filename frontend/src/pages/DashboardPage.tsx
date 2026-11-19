@@ -9,6 +9,7 @@ import {
   FileText,
   LayoutDashboard,
   LayoutTemplate,
+  Search,
   Settings,
   Users,
   Wand2,
@@ -255,6 +256,15 @@ export default function DashboardPage() {
                   <span className="link-row-hint">
                     {loading ? "Loading…" : `${stats.total} in total`}
                   </span>
+                </span>
+              </Link>
+              <Link to="/scan" className="link-row">
+                <span className="link-row-icon" aria-hidden="true">
+                  <Search size={16} />
+                </span>
+                <span className="link-row-main">
+                  <span className="link-row-title">Document scanner</span>
+                  <span className="link-row-hint">Score an uploaded document</span>
                 </span>
               </Link>
               {user.role === "admin" && (

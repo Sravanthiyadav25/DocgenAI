@@ -8,7 +8,7 @@ from app.core.database import async_session_factory
 from app.core.security import InvalidTokenError, decode_token
 from app.models.document import Document
 from app.models.user import User
-from app.routes import auth, comments, dashboard, document_types, documents, users
+from app.routes import auth, comments, dashboard, document_types, documents, scans, users
 from app.websocket.connection_manager import ClientInfo, connection_manager
 
 app = FastAPI(
@@ -30,6 +30,7 @@ app.include_router(users.router)
 app.include_router(dashboard.router)
 app.include_router(document_types.router)
 app.include_router(documents.router)
+app.include_router(scans.router)
 app.include_router(comments.router)
 
 

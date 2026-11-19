@@ -16,6 +16,9 @@ from groq import (
 from app.core.config import settings
 from app.models.document_type import DocumentType
 from app.services.prompt_blueprints import (
+    build_scanner_strict_retry_prompt,
+    build_scanner_system_prompt,
+    build_scanner_user_prompt,
     build_section_regenerate_system_prompt,
     build_section_regenerate_user_prompt,
     build_strict_retry_prompt,
@@ -113,6 +116,54 @@ def normalize_proposed_sections(raw: str) -> list[dict]:
             }
         )
     return normalized
+
+
+_SCAN_DIMENSIONS = ("relevance", "clarity", "completeness", "tone_formatting")
+
+
+def _scan_string_list(raw: object, max_items: int, max_chars: int) -> list[str]:
+    if not isinstance(raw, list):
+        raise ValueError("Expected a list of strings")
+    result: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            raise ValueError("List items must be strings")
+        value = item.strip()
+        if value:
+            result.append(value[:max_chars])
+        if len(result) >= max_items:
+            break
+    return result
+
+
+def normalize_scan_feedback(raw: str) -> dict:
+    parsed = extract_json(raw)
+    raw_dimensions = parsed.get("dimensions")
+    if not isinstance(raw_dimensions, dict):
+        raise ValueError("Response missing 'dimensions' object")
+
+    dimensions: dict[str, dict] = {}
+    for name in _SCAN_DIMENSIONS:
+        item = raw_dimensions.get(name)
+        if not isinstance(item, dict):
+            raise ValueError(f"Missing dimension: {name}")
+        score = item.get("score")
+        if isinstance(score, bool) or not isinstance(score, (int, float)):
+            raise ValueError(f"Invalid score for {name}")
+        score = float(score)
+        if score < 0 or score > 100:
+            raise ValueError(f"Score out of range for {name}")
+        comment = str(item.get("comment") or "").strip()
+        if not comment:
+            raise ValueError(f"Missing comment for {name}")
+        dimensions[name] = {"score": round(score, 1), "comment": comment[:1000]}
+
+    issues = _scan_string_list(parsed.get("issues"), 8, 500)
+    suggestions = _scan_string_list(parsed.get("suggestions"), 8, 500)
+    if not issues and not suggestions:
+        raise ValueError("Response missing issues and suggestions")
+
+    return {"dimensions": dimensions, "issues": issues, "suggestions": suggestions}
 
 
 T = TypeVar("T")
@@ -249,6 +300,23 @@ class GroqService:
             normalize_proposed_sections,
             error_message=(
                 "The AI model returned an invalid structure after retrying"
+            ),
+        )
+
+    async def score_document(
+        self,
+        *,
+        extracted_text: str,
+        expected_sections: list[dict],
+        document_label: str,
+    ) -> dict:
+        return await self._call_with_retry(
+            build_scanner_system_prompt(),
+            build_scanner_user_prompt(extracted_text, expected_sections, document_label),
+            build_scanner_strict_retry_prompt(),
+            normalize_scan_feedback,
+            error_message=(
+                "The AI model returned invalid scan feedback after retrying"
             ),
         )
 
