@@ -45,6 +45,7 @@ class DocumentOut(BaseModel):
     status: str
     content_json: dict | None = None
     docx_path: str | None = None
+    pdf_path: str | None = None
     created_at: datetime
     updated_at: datetime
 

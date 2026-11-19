@@ -10,6 +10,7 @@ import GenerateDocumentPage from "./pages/GenerateDocumentPage";
 import LoginPage from "./pages/LoginPage";
 import RegisterPage from "./pages/RegisterPage";
 import ReviewQueuePage from "./pages/ReviewQueuePage";
+import SettingsPage from "./pages/SettingsPage";
 import VersionHistoryPage from "./pages/VersionHistoryPage";
 
 export default function App() {
@@ -44,6 +45,7 @@ export default function App() {
         <Route path="/documents" element={<DocumentsPage />} />
         <Route path="/documents/:id" element={<DocumentViewerPage />} />
         <Route path="/documents/:id/versions" element={<VersionHistoryPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
         <Route path="/admin/review-queue" element={<ReviewQueuePage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

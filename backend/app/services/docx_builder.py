@@ -12,11 +12,36 @@ from app.core.config import settings
 from app.models.document import Document as DocumentModel
 from app.models.document_type import DocumentCategory, DocumentType
 from app.models.user import User
+from app.services.branding import parse_hex_color, resolve_logo_path
 
 BLACK = RGBColor(0x1F, 0x29, 0x37)
 ACCENT = RGBColor(0x1F, 0x4E, 0x79)
 
 _REFERENCES_KEYS = {"references", "bibliography"}
+
+
+def _brand_color(owner: User) -> RGBColor | None:
+    rgb = parse_hex_color(owner.brand_color)
+    return RGBColor(*rgb) if rgb is not None else None
+
+
+def _accent(owner: User) -> RGBColor:
+    return _brand_color(owner) or ACCENT
+
+
+def _brand_hex(owner: User) -> str:
+    rgb = parse_hex_color(owner.brand_color)
+    if rgb is None:
+        return "1F4E79"
+    return "{:02X}{:02X}{:02X}".format(*rgb)
+
+
+def _add_picture(paragraph, path: Path, width) -> bool:
+    try:
+        paragraph.add_run().add_picture(str(path), width=width)
+        return True
+    except Exception:  # noqa: BLE001 - branding is best-effort
+        return False
 
 
 def _base_font(doc: Document) -> None:
@@ -29,10 +54,16 @@ def _base_font(doc: Document) -> None:
         rfonts.set(qn("w:eastAsia"), "Calibri")
 
 
-def _add_heading(doc: Document, text: str, level: int = 1, size: int = 14) -> None:
+def _add_heading(
+    doc: Document,
+    text: str,
+    level: int = 1,
+    size: int = 14,
+    color: RGBColor | None = None,
+) -> None:
     heading = doc.add_heading(text, level=level)
     for run in heading.runs:
-        run.font.color.rgb = ACCENT
+        run.font.color.rgb = color or ACCENT
         run.font.size = Pt(size)
     return heading
 
@@ -65,6 +96,7 @@ def _render_academic(
     doc: Document, document: DocumentModel, document_type: DocumentType, owner: User
 ) -> None:
     content = _content_of(document)
+    accent = _accent(owner)
 
     title = doc.add_paragraph()
     title.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -77,7 +109,15 @@ def _render_academic(
     subtitle.alignment = WD_ALIGN_PARAGRAPH.CENTER
     sub_run = subtitle.add_run(document_type.name)
     sub_run.font.size = Pt(14)
-    sub_run.font.color.rgb = ACCENT
+    sub_run.font.color.rgb = accent
+
+    org_name = (owner.org_name or "").strip()
+    if org_name:
+        org_para = doc.add_paragraph()
+        org_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        org_run = org_para.add_run(org_name)
+        org_run.font.size = Pt(12)
+        org_run.font.color.rgb = accent
 
     generated = doc.add_paragraph()
     generated.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -93,11 +133,11 @@ def _render_academic(
         if not text.strip():
             continue
         if key in _REFERENCES_KEYS:
-            _add_heading(doc, section["title"], level=1)
+            _add_heading(doc, section["title"], level=1, color=accent)
             _add_list(doc, text)
             continue
         number += 1
-        _add_heading(doc, f"{number}. {section['title']}", level=1)
+        _add_heading(doc, f"{number}. {section['title']}", level=1, color=accent)
         _add_body_text(doc, text)
 
 
@@ -105,26 +145,24 @@ def _render_institutional(
     doc: Document, document: DocumentModel, document_type: DocumentType, owner: User
 ) -> None:
     content = _content_of(document)
+    accent = _accent(owner)
+    org_name = (owner.org_name or "").strip()
+    logo_path = resolve_logo_path(owner)
 
-    header = doc.sections[0].header
-    header.is_linked_to_previous = False
-    header_para = header.paragraphs[0]
-    header_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    if org_name or logo_path is not None:
+        header = doc.sections[0].header
+        header.is_linked_to_previous = False
+        header_para = header.paragraphs[0]
+        header_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
-    logo_path = None
-    if owner.letterhead_logo_url:
-        candidate = Path(owner.letterhead_logo_url)
-        if candidate.is_file():
-            logo_path = candidate
-
-    if logo_path is not None:
-        header_para.add_run().add_picture(str(logo_path), width=Inches(1.6))
-        header_para.add_run().add_break()
-    if owner.org_name:
-        name_run = header_para.add_run(owner.org_name)
-        name_run.bold = True
-        name_run.font.size = Pt(12)
-        name_run.font.color.rgb = ACCENT
+        if logo_path is not None:
+            if _add_picture(header_para, logo_path, Inches(1.6)):
+                header_para.add_run().add_break()
+        if org_name:
+            name_run = header_para.add_run(org_name)
+            name_run.bold = True
+            name_run.font.size = Pt(12)
+            name_run.font.color.rgb = accent
 
     title = doc.add_paragraph()
     title_run = title.add_run(document.title)
@@ -137,7 +175,7 @@ def _render_institutional(
         text = content.get(key, "")
         if not text.strip():
             continue
-        _add_heading(doc, section["title"], level=1)
+        _add_heading(doc, section["title"], level=1, color=accent)
         _add_body_text(doc, text)
 
 
@@ -145,24 +183,26 @@ def _render_professional(
     doc: Document, document: DocumentModel, document_type: DocumentType, owner: User
 ) -> None:
     content = _content_of(document)
+    accent = _accent(owner)
+    title_color = _brand_color(owner) or BLACK
 
     title = doc.add_paragraph()
     title.alignment = WD_ALIGN_PARAGRAPH.CENTER
     title_run = title.add_run(document.title)
     title_run.bold = True
     title_run.font.size = Pt(22)
-    title_run.font.color.rgb = BLACK
+    title_run.font.color.rgb = title_color
 
     for section in document_type.section_schema:
         key = section["key"]
         text = content.get(key, "")
         if not text.strip():
             continue
-        _add_heading(doc, section["title"], level=1)
+        _add_heading(doc, section["title"], level=1, color=accent)
         _add_body_text(doc, text)
 
 
-def _set_page_border(section) -> None:
+def _set_page_border(section, color: str = "1F4E79") -> None:
     sect_pr = section._sectPr
     pg_borders = sect_pr.find(qn("w:pgBorders"))
     if pg_borders is None:
@@ -176,16 +216,23 @@ def _set_page_border(section) -> None:
         edge.set(qn("w:val"), "single")
         edge.set(qn("w:sz"), "18")
         edge.set(qn("w:space"), "24")
-        edge.set(qn("w:color"), "1F4E79")
+        edge.set(qn("w:color"), color)
 
 
 def _render_certificate(
     doc: Document, document: DocumentModel, document_type: DocumentType, owner: User
 ) -> None:
     content = _content_of(document)
-    _set_page_border(doc.sections[0])
+    accent = _accent(owner)
+    logo_path = resolve_logo_path(owner)
+    _set_page_border(doc.sections[0], _brand_hex(owner))
 
-    def centered(text: str, size: int, bold: bool = False, color: RGBColor = BLACK) -> None:
+    def centered(
+        text: str,
+        size: int,
+        bold: bool = False,
+        color: RGBColor = BLACK,
+    ) -> None:
         para = doc.add_paragraph()
         para.alignment = WD_ALIGN_PARAGRAPH.CENTER
         run = para.add_run(text)
@@ -195,8 +242,14 @@ def _render_certificate(
         return para
 
     doc.add_paragraph()
+    if logo_path is not None:
+        logo_para = doc.add_paragraph()
+        logo_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        if _add_picture(logo_para, logo_path, Inches(1.4)):
+            doc.add_paragraph()
+
     title = content.get("certificate_title") or document.title
-    centered(title, 36, bold=True, color=ACCENT)
+    centered(title, 36, bold=True, color=accent)
     centered("Certificate of Participation" if not title else "", 16)
 
     doc.add_paragraph()

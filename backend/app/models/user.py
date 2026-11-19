@@ -25,4 +25,4 @@ class User(UUIDMixin, Base):
     )
     org_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     letterhead_logo_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    brand_color: Mapped[str | None] = mapped_column(String(20), nullable=True, default="#2563eb")
+    brand_color: Mapped[str | None] = mapped_column(String(20), nullable=True, default=None)

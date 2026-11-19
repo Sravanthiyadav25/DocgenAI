@@ -20,7 +20,10 @@ import { FilterChips, IconMenu, SearchInput, ToggleGroup } from "../components/u
 import { EmptyState, SkeletonCardGrid, SkeletonRowList } from "../components/ui/Primitives";
 import type { DocumentListItemOut } from "../types";
 import { formatDate, formatRelative } from "../utils/date";
-import { downloadDocumentDocx } from "../utils/download";
+import {
+  downloadDocumentDocx,
+  downloadDocumentPdf,
+} from "../utils/download";
 import {
   DOCUMENT_SORTS,
   matchesStatusFilter,
@@ -71,6 +74,7 @@ export default function DocumentsPage() {
   const [sort, setSort] = useState<DocumentSort>("newest");
   const [view, setView] = useState<ViewMode>("list");
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -133,6 +137,18 @@ export default function DocumentsPage() {
       toast.error(apiErrorMessage(err));
     } finally {
       setDownloadingId(null);
+    }
+  }
+
+  async function handleDownloadPdf(doc: DocumentListItemOut) {
+    setDownloadingPdfId(doc.id);
+    try {
+      await downloadDocumentPdf(doc.id, doc.title);
+      toast.success("PDF download started.");
+    } catch (err) {
+      toast.error(apiErrorMessage(err));
+    } finally {
+      setDownloadingPdfId(null);
     }
   }
 
@@ -286,8 +302,16 @@ export default function DocumentsPage() {
                       },
                       // TODO(backend): no duplicate endpoint exists.
                       { id: "duplicate", label: "Duplicate", icon: <Copy size={15} />, disabled: true, badge: "Soon" },
-                      // TODO(backend): export only supports `docx`.
-                      { id: "pdf", label: "Export PDF", icon: <Download size={15} />, disabled: true, badge: "Soon" },
+                      {
+                        id: "pdf",
+                        label:
+                          downloadingPdfId === doc.id
+                            ? "Preparing PDF..."
+                            : "Export PDF",
+                        icon: <Download size={15} />,
+                        disabled: downloadingPdfId === doc.id,
+                        onSelect: () => handleDownloadPdf(doc),
+                      },
                       // TODO(backend): no DELETE /documents/{id} route.
                       { id: "delete", label: "Delete", icon: <Trash2 size={15} />, disabled: true, badge: "Soon", tone: "danger" },
                     ]}

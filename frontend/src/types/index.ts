@@ -76,8 +76,14 @@ export interface DocumentOut {
   status: string;
   content_json: { content: Record<string, string> } | null;
   docx_path: string | null;
+  pdf_path: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface BrandingUpdate {
+  org_name: string | null;
+  brand_color: string | null;
 }
 
 export interface DocumentListItemOut extends DocumentOut {

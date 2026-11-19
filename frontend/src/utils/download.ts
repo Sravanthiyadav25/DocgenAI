@@ -1,6 +1,8 @@
 import { api } from "../api/client";
 
-const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const DOCX_MIME =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const PDF_MIME = "application/pdf";
 
 /**
  * Characters that browsers or filesystems reject in a download filename.
@@ -8,33 +10,44 @@ const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingm
  */
 const UNSAFE_FILENAME = /[\\/:*?"<>|\u0000-\u001f]/g;
 
-/** Builds a safe `.docx` filename from a document title. */
-export function docxFilename(title: string | null | undefined): string {
+function exportFilename(
+  title: string | null | undefined,
+  extension: "docx" | "pdf",
+): string {
   const base = (title ?? "").trim().replace(UNSAFE_FILENAME, "").trim();
   const safe = base.length > 0 ? base.slice(0, 120) : "document";
-  return `${safe}.docx`;
+  return `${safe}.${extension}`;
 }
 
-/**
- * Requests the DOCX export and triggers a browser download.
- *
- * The export endpoint is `POST /documents/{id}/export?format=docx` and only
- * supports `docx` — there is no PDF export.
- */
-export async function downloadDocumentDocx(
+/** Builds a safe `.docx` filename from a document title. */
+export function docxFilename(title: string | null | undefined): string {
+  return exportFilename(title, "docx");
+}
+
+/** Builds a safe `.pdf` filename from a document title. */
+export function pdfFilename(title: string | null | undefined): string {
+  return exportFilename(title, "pdf");
+}
+
+async function downloadExport(
   documentId: string,
   title: string | null | undefined,
+  format: "docx" | "pdf",
 ): Promise<void> {
-  const response = await api.post(`/documents/${documentId}/export?format=docx`, null, {
-    responseType: "blob",
-  });
+  const response = await api.post(
+    `/documents/${documentId}/export?format=${format}`,
+    null,
+    { responseType: "blob" },
+  );
 
-  const blob = new Blob([response.data], { type: DOCX_MIME });
+  const blob = new Blob([response.data], {
+    type: format === "pdf" ? PDF_MIME : DOCX_MIME,
+  });
   const url = URL.createObjectURL(blob);
   try {
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = docxFilename(title);
+    anchor.download = exportFilename(title, format);
     anchor.rel = "noopener";
     document.body.appendChild(anchor);
     anchor.click();
@@ -43,4 +56,20 @@ export async function downloadDocumentDocx(
     // Give the browser a tick to start the download before releasing the blob.
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+}
+
+/** Requests the DOCX export and triggers a browser download. */
+export async function downloadDocumentDocx(
+  documentId: string,
+  title: string | null | undefined,
+): Promise<void> {
+  await downloadExport(documentId, title, "docx");
+}
+
+/** Requests the PDF export and triggers a browser download. */
+export async function downloadDocumentPdf(
+  documentId: string,
+  title: string | null | undefined,
+): Promise<void> {
+  await downloadExport(documentId, title, "pdf");
 }

@@ -1,0 +1,490 @@
+"""Category-aware PDF rendering for generated documents."""
+
+from datetime import date
+from functools import partial
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+from reportlab.lib.colors import HexColor
+from reportlab.lib.enums import TA_CENTER, TA_LEFT
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import inch
+from reportlab.lib.utils import ImageReader
+from reportlab.platypus import (
+    Image,
+    PageBreak,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+)
+
+from app.core.config import settings
+from app.models.document import Document as DocumentModel
+from app.models.document_type import DocumentCategory, DocumentType
+from app.models.user import User
+from app.services.branding import parse_hex_color, resolve_logo_path
+
+_REFERENCES_KEYS = {"references", "bibliography"}
+_DEFAULT_ACCENT = HexColor("#1F4E79")
+
+
+def _brand_hex(owner: User) -> str:
+    rgb = parse_hex_color(owner.brand_color)
+    if rgb is None:
+        return "#1F4E79"
+    return "#{:02x}{:02x}{:02x}".format(*rgb)
+
+
+def _brand_color(owner: User) -> HexColor:
+    return HexColor(_brand_hex(owner))
+
+
+def _content_of(document: DocumentModel) -> dict:
+    if not document.content_json:
+        return {}
+    payload = document.content_json
+    if isinstance(payload, dict) and "content" in payload:
+        payload = payload["content"]
+    return payload if isinstance(payload, dict) else {}
+
+
+def _logo_dimensions(
+    path: Path, max_width: float, max_height: float
+) -> tuple[float, float] | None:
+    try:
+        width, height = ImageReader(str(path)).getSize()
+    except Exception:  # noqa: BLE001 - branding is best-effort
+        return None
+    if not width or not height:
+        return None
+    scale = min(max_width / width, max_height / height)
+    return width * scale, height * scale
+
+
+def _logo_flowable(owner: User) -> Image | None:
+    path = resolve_logo_path(owner)
+    if path is None:
+        return None
+    dimensions = _logo_dimensions(path, 1.4 * inch, 1.0 * inch)
+    if dimensions is None:
+        return None
+    width, height = dimensions
+    try:
+        image = Image(str(path), width=width, height=height)
+        image.hAlign = "CENTER"
+        return image
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _styles(accent: HexColor) -> dict[str, ParagraphStyle]:
+    base = getSampleStyleSheet()
+    body = ParagraphStyle(
+        "Body",
+        parent=base["BodyText"],
+        fontName="Helvetica",
+        fontSize=11,
+        leading=15,
+        spaceAfter=6,
+        alignment=TA_LEFT,
+    )
+    return {
+        "body": body,
+        "bullet": ParagraphStyle(
+            "Bullet",
+            parent=body,
+            leftIndent=18,
+            bulletIndent=6,
+            spaceAfter=4,
+        ),
+        "title": ParagraphStyle(
+            "Title",
+            parent=body,
+            fontName="Helvetica-Bold",
+            fontSize=28,
+            leading=32,
+            alignment=TA_CENTER,
+            spaceAfter=8,
+        ),
+        "title_medium": ParagraphStyle(
+            "TitleMedium",
+            parent=body,
+            fontName="Helvetica-Bold",
+            fontSize=22,
+            leading=26,
+            alignment=TA_CENTER,
+            spaceAfter=10,
+        ),
+        "title_institutional": ParagraphStyle(
+            "TitleInstitutional",
+            parent=body,
+            fontName="Helvetica-Bold",
+            fontSize=20,
+            leading=24,
+            spaceAfter=10,
+            alignment=TA_LEFT,
+        ),
+        "subtitle": ParagraphStyle(
+            "Subtitle",
+            parent=body,
+            fontSize=14,
+            leading=18,
+            alignment=TA_CENTER,
+            textColor=accent,
+            spaceAfter=6,
+        ),
+        "org": ParagraphStyle(
+            "Org",
+            parent=body,
+            fontSize=12,
+            leading=16,
+            alignment=TA_CENTER,
+            textColor=accent,
+            spaceAfter=4,
+        ),
+        "meta": ParagraphStyle(
+            "Meta",
+            parent=body,
+            fontSize=10,
+            leading=14,
+            alignment=TA_CENTER,
+            textColor=HexColor("#4B5563"),
+        ),
+        "heading": ParagraphStyle(
+            "Heading",
+            parent=body,
+            fontName="Helvetica-Bold",
+            fontSize=14,
+            leading=18,
+            textColor=accent,
+            spaceBefore=12,
+            spaceAfter=6,
+        ),
+        "centered_12": ParagraphStyle(
+            "Centered12",
+            parent=body,
+            fontSize=12,
+            leading=16,
+            alignment=TA_CENTER,
+            spaceAfter=6,
+        ),
+        "certificate_title": ParagraphStyle(
+            "CertificateTitle",
+            parent=body,
+            fontName="Helvetica-Bold",
+            fontSize=36,
+            leading=42,
+            alignment=TA_CENTER,
+            textColor=accent,
+            spaceAfter=10,
+        ),
+        "certificate_recipient": ParagraphStyle(
+            "CertificateRecipient",
+            parent=body,
+            fontName="Helvetica-Bold",
+            fontSize=28,
+            leading=34,
+            alignment=TA_CENTER,
+            spaceAfter=8,
+        ),
+        "certificate_text": ParagraphStyle(
+            "CertificateText",
+            parent=body,
+            fontSize=14,
+            leading=19,
+            alignment=TA_CENTER,
+            spaceAfter=6,
+        ),
+        "certificate_small": ParagraphStyle(
+            "CertificateSmall",
+            parent=body,
+            fontSize=12,
+            leading=16,
+            alignment=TA_CENTER,
+            spaceAfter=4,
+        ),
+        "certificate_line": ParagraphStyle(
+            "CertificateLine",
+            parent=body,
+            fontSize=12,
+            leading=16,
+            alignment=TA_CENTER,
+            spaceAfter=12,
+        ),
+    }
+
+
+def _body_flowables(text: str, style: ParagraphStyle) -> list[Paragraph]:
+    flowables: list[Paragraph] = []
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if line:
+            flowables.append(Paragraph(escape(line), style))
+    return flowables
+
+
+def _bullet_flowables(text: str, style: ParagraphStyle) -> list[Paragraph]:
+    flowables: list[Paragraph] = []
+    for line in (text or "").splitlines():
+        line = line.lstrip("-*• \t").strip()
+        if line:
+            flowables.append(Paragraph(escape(line), style, bulletText="•"))
+    return flowables
+
+
+def _institutional_header(canvas, doc, owner: User, brand: HexColor) -> None:
+    page_width, page_height = letter
+    canvas.saveState()
+
+    top_y = page_height - 0.45 * inch
+    path = resolve_logo_path(owner)
+    if path is not None:
+        dimensions = _logo_dimensions(path, 1.4 * inch, 0.65 * inch)
+        if dimensions is not None:
+            width, height = dimensions
+            try:
+                canvas.drawImage(
+                    str(path),
+                    (page_width - width) / 2,
+                    top_y - height,
+                    width=width,
+                    height=height,
+                    preserveAspectRatio=True,
+                    mask="auto",
+                )
+                top_y -= height + 4
+            except Exception:  # noqa: BLE001
+                pass
+
+    org_name = (owner.org_name or "").strip()
+    if org_name:
+        canvas.setFillColor(brand)
+        canvas.setFont("Helvetica-Bold", 12)
+        canvas.drawCentredString(page_width / 2, top_y - 12, org_name)
+        top_y -= 22
+
+    canvas.setStrokeColor(brand)
+    canvas.setLineWidth(1)
+    canvas.line(0.9 * inch, top_y - 4, page_width - 0.9 * inch, top_y - 4)
+    canvas.restoreState()
+
+
+def _certificate_border(canvas, doc, brand: HexColor) -> None:
+    page_width, page_height = letter
+    canvas.saveState()
+    canvas.setStrokeColor(brand)
+    canvas.setLineWidth(3)
+    canvas.rect(
+        0.5 * inch,
+        0.5 * inch,
+        page_width - 1.0 * inch,
+        page_height - 1.0 * inch,
+    )
+    canvas.restoreState()
+
+
+def _academic_story(
+    document: DocumentModel,
+    document_type: DocumentType,
+    owner: User,
+    styles: dict[str, ParagraphStyle],
+) -> list:
+    content = _content_of(document)
+    story: list = [Spacer(1, 1.1 * inch)]
+
+    story.append(Paragraph(escape(document.title), styles["title"]))
+    story.append(Paragraph(escape(document_type.name), styles["subtitle"]))
+    org_name = (owner.org_name or "").strip()
+    if org_name:
+        story.append(Paragraph(escape(org_name), styles["org"]))
+    story.append(Spacer(1, 0.15 * inch))
+    story.append(
+        Paragraph(f"Generated on {date.today().isoformat()}", styles["meta"])
+    )
+    story.append(PageBreak())
+
+    number = 0
+    for section in document_type.section_schema:
+        key = section["key"]
+        text = content.get(key, "")
+        if not text.strip():
+            continue
+        if key in _REFERENCES_KEYS:
+            story.append(Paragraph(escape(section["title"]), styles["heading"]))
+            story.extend(_bullet_flowables(text, styles["bullet"]))
+            continue
+        number += 1
+        story.append(
+            Paragraph(
+                escape(f"{number}. {section['title']}"),
+                styles["heading"],
+            )
+        )
+        story.extend(_body_flowables(text, styles["body"]))
+    return story
+
+
+def _institutional_story(
+    document: DocumentModel,
+    document_type: DocumentType,
+    styles: dict[str, ParagraphStyle],
+) -> list:
+    content = _content_of(document)
+    story: list = [
+        Spacer(1, 0.1 * inch),
+        Paragraph(escape(document.title), styles["title_institutional"]),
+    ]
+
+    for section in document_type.section_schema:
+        key = section["key"]
+        text = content.get(key, "")
+        if not text.strip():
+            continue
+        story.append(Paragraph(escape(section["title"]), styles["heading"]))
+        story.extend(_body_flowables(text, styles["body"]))
+    return story
+
+
+def _professional_story(
+    document: DocumentModel,
+    document_type: DocumentType,
+    styles: dict[str, ParagraphStyle],
+) -> list:
+    content = _content_of(document)
+    story: list = [Paragraph(escape(document.title), styles["title_medium"])]
+
+    for section in document_type.section_schema:
+        key = section["key"]
+        text = content.get(key, "")
+        if not text.strip():
+            continue
+        story.append(Paragraph(escape(section["title"]), styles["heading"]))
+        story.extend(_body_flowables(text, styles["body"]))
+    return story
+
+
+def _certificate_story(
+    document: DocumentModel,
+    owner: User,
+    styles: dict[str, ParagraphStyle],
+) -> list:
+    content = _content_of(document)
+    story: list = [Spacer(1, 0.35 * inch)]
+
+    logo = _logo_flowable(owner)
+    if logo is not None:
+        story.append(logo)
+        story.append(Spacer(1, 0.2 * inch))
+
+    title = content.get("certificate_title") or document.title
+    story.append(Paragraph(escape(title), styles["certificate_title"]))
+    story.append(Spacer(1, 0.15 * inch))
+    story.append(
+        Paragraph("This is to certify that", styles["certificate_small"])
+    )
+
+    recipient = content.get("recipient_name", "")
+    if recipient:
+        story.append(
+            Paragraph(escape(recipient), styles["certificate_recipient"])
+        )
+    event_description = content.get("event_description", "")
+    if event_description:
+        story.append(
+            Paragraph(escape(event_description), styles["certificate_text"])
+        )
+    event_dates = content.get("event_dates", "")
+    if event_dates:
+        story.append(Paragraph(escape(event_dates), styles["certificate_small"]))
+
+    story.append(Spacer(1, 0.55 * inch))
+
+    signatures = content.get("signatures", "")
+    signature_lines = [
+        line.strip() for line in signatures.splitlines() if line.strip()
+    ]
+    if signature_lines:
+        for line in signature_lines:
+            story.append(
+                Paragraph("__________________________", styles["certificate_line"])
+            )
+            story.append(Paragraph(escape(line), styles["certificate_small"]))
+    else:
+        story.append(
+            Paragraph("__________________________", styles["certificate_line"])
+        )
+    return story
+
+
+def build_document_pdf(
+    document: DocumentModel, document_type: DocumentType, owner: User
+) -> Path:
+    """Render a document to .pdf and return the path it was saved to."""
+    target_dir = Path(settings.STORAGE_PATH) / str(owner.id) / str(document.id)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / "document.pdf"
+    temp = target.with_name("document.pdf.tmp")
+
+    brand = _brand_color(owner)
+    styles = _styles(brand)
+
+    category = document_type.category
+    logo_path = resolve_logo_path(owner)
+    has_institutional_branding = bool((owner.org_name or "").strip() or logo_path)
+
+    page_kwargs = {
+        "pagesize": letter,
+        "leftMargin": 0.9 * inch,
+        "rightMargin": 0.9 * inch,
+        "bottomMargin": 0.9 * inch,
+        "title": document.title,
+        "subject": document_type.name,
+    }
+    if category == DocumentCategory.institutional and has_institutional_branding:
+        page_kwargs["topMargin"] = 1.5 * inch
+    elif category == DocumentCategory.certificate:
+        page_kwargs["leftMargin"] = 1.0 * inch
+        page_kwargs["rightMargin"] = 1.0 * inch
+        page_kwargs["topMargin"] = 1.0 * inch
+        page_kwargs["bottomMargin"] = 1.0 * inch
+    else:
+        page_kwargs["topMargin"] = 0.9 * inch
+
+    template = SimpleDocTemplate(str(temp), **page_kwargs)
+
+    if category == DocumentCategory.academic:
+        story = _academic_story(document, document_type, owner, styles)
+        on_first = on_later = None
+    elif category == DocumentCategory.institutional:
+        story = _institutional_story(document, document_type, styles)
+        if has_institutional_branding:
+            on_first = on_later = partial(
+                _institutional_header, owner=owner, brand=brand
+            )
+        else:
+            on_first = on_later = None
+    elif category == DocumentCategory.certificate:
+        story = _certificate_story(document, owner, styles)
+        on_first = on_later = partial(_certificate_border, brand=brand)
+    else:
+        story = _professional_story(document, document_type, styles)
+        on_first = on_later = None
+
+    build_kwargs = {}
+    if on_first is not None:
+        build_kwargs["onFirstPage"] = on_first
+    if on_later is not None:
+        build_kwargs["onLaterPages"] = on_later
+
+    try:
+        template.build(story, **build_kwargs)
+        temp.replace(target)
+    finally:
+        if temp.exists():
+            try:
+                temp.unlink()
+            except OSError:
+                pass
+
+    return target

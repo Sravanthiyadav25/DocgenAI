@@ -3,8 +3,9 @@ import { useEffect, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { useDismissable } from "../hooks/useDismissable";
+import { useUserLogo } from "../hooks/useUserLogo";
 import { useTheme } from "../theme/ThemeContext";
-import { LogOut, Menu, Moon, Sun, X } from "./icons";
+import { LogOut, Menu, Moon, Settings, Sun, X } from "./icons";
 import { useToast } from "./Toast";
 
 const NAV_ITEMS = [
@@ -28,6 +29,7 @@ export default function Navbar() {
   const toast = useToast();
   const navigate = useNavigate();
   const location = useLocation();
+  const logoUrl = useUserLogo(user?.letterhead_logo_url);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const navItems =
@@ -142,8 +144,11 @@ export default function Navbar() {
               aria-expanded={menuOpen}
               aria-label="Account menu"
             >
-              <span className="avatar" aria-hidden="true">
-                {initials(user?.name)}
+              <span
+                className={`avatar${logoUrl ? " avatar-logo" : ""}`}
+                aria-hidden="true"
+              >
+                {logoUrl ? <img src={logoUrl} alt="" /> : initials(user?.name)}
               </span>
             </button>
 
@@ -158,11 +163,43 @@ export default function Navbar() {
                   transition={{ duration: 0.16, ease: "easeOut" }}
                 >
                   <div className="user-dropdown-head">
-                    <p className="user-dropdown-name">{user?.name ?? "Signed in"}</p>
-                    <p className="user-dropdown-email">{user?.email}</p>
-                    <span className="badge">{user?.role}</span>
+                    <div className="user-dropdown-identity">
+                      {logoUrl ? (
+                        <img
+                          className="user-dropdown-logo"
+                          src={logoUrl}
+                          alt=""
+                        />
+                      ) : (
+                        <span className="avatar" aria-hidden="true">
+                          {initials(user?.name)}
+                        </span>
+                      )}
+                      <div className="user-dropdown-meta">
+                        <p className="user-dropdown-name">
+                          {user?.name ?? "Signed in"}
+                        </p>
+                        <p className="user-dropdown-email">{user?.email}</p>
+                        {user?.org_name && (
+                          <p className="user-dropdown-org">{user.org_name}</p>
+                        )}
+                        <span className="badge">{user?.role}</span>
+                      </div>
+                    </div>
                   </div>
                   <div className="user-dropdown-sep" />
+                  <button
+                    type="button"
+                    className="user-dropdown-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      navigate("/settings");
+                    }}
+                  >
+                    <Settings size={16} />
+                    Branding settings
+                  </button>
                   <button
                     type="button"
                     className="user-dropdown-item user-dropdown-danger"
@@ -232,10 +269,24 @@ export default function Navbar() {
                     {item.label}
                   </NavLink>
                 ))}
+                <NavLink
+                  to="/settings"
+                  className={({ isActive }) =>
+                    `drawer-link${isActive ? " is-active" : ""}`
+                  }
+                >
+                  Branding settings
+                </NavLink>
               </nav>
               <div className="drawer-foot">
+                {logoUrl && (
+                  <img className="drawer-user-logo" src={logoUrl} alt="" />
+                )}
                 <p className="drawer-user-name">{user?.name}</p>
                 <p className="drawer-user-email">{user?.email}</p>
+                {user?.org_name && (
+                  <p className="drawer-user-org">{user.org_name}</p>
+                )}
                 <span className="badge">{user?.role}</span>
                 <button
                   type="button"

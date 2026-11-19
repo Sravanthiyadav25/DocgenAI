@@ -1,3 +1,5 @@
+import logging
+import re
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -34,12 +36,21 @@ from app.schemas.document import (
 from app.schemas.document_type import SectionSchemaItem, sections_from_schema
 from app.services.docx_builder import build_document_docx
 from app.services.groq_service import GroqServiceError, groq_service
+from app.services.pdf_exporter import build_document_pdf
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 DOCX_MEDIA_TYPE = (
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 )
+PDF_MEDIA_TYPE = "application/pdf"
+_UNSAFE_FILENAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+
+
+def _export_filename(title: str | None, extension: str) -> str:
+    base = _UNSAFE_FILENAME.sub("", (title or "").strip()).strip()
+    return f"{(base or 'document')[:120]}.{extension}"
+
 
 _EDIT_BLOCKED_STATUSES = {DocumentStatus.submitted, DocumentStatus.approved}
 
@@ -470,10 +481,14 @@ async def export_document(
     db: AsyncSession = Depends(get_db_session),
     current_user: User = Depends(get_current_user),
 ) -> FileResponse:
-    if format != "docx":
+    export_format = format.strip().lower()
+    if export_format not in {"docx", "pdf"}:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported export format: {format!r}. Only 'docx' is supported.",
+            detail=(
+                f"Unsupported export format: {format!r}. "
+                "Supported formats are 'docx' and 'pdf'."
+            ),
         )
 
     document = await _get_visible_document(document_id, db, current_user)
@@ -483,15 +498,37 @@ async def export_document(
         raise HTTPException(status_code=404, detail="Document type not found")
 
     owner = await db.get(User, document.user_id) or current_user
-    path = build_document_docx(document, document_type, owner)
-    if document.docx_path != str(path.resolve()):
-        document.docx_path = str(path.resolve())
+
+    if export_format == "docx":
+        path = build_document_docx(document, document_type, owner)
+        if document.docx_path != str(path.resolve()):
+            document.docx_path = str(path.resolve())
+            await db.commit()
+        return FileResponse(
+            path=path,
+            media_type=DOCX_MEDIA_TYPE,
+            filename=_export_filename(document.title, "docx"),
+        )
+
+    try:
+        path = build_document_pdf(document, document_type, owner)
+    except Exception as exc:  # noqa: BLE001 - export failure must not lose the doc
+        logging.getLogger(__name__).exception(
+            "Failed to build PDF for document %s", document.id
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to generate the PDF. Please try again.",
+        ) from exc
+
+    if document.pdf_path != str(path.resolve()):
+        document.pdf_path = str(path.resolve())
         await db.commit()
 
     return FileResponse(
         path=path,
-        media_type=DOCX_MEDIA_TYPE,
-        filename=f"{document.title.strip() or 'document'}.docx",
+        media_type=PDF_MEDIA_TYPE,
+        filename=_export_filename(document.title, "pdf"),
     )
 
 
@@ -553,6 +590,8 @@ async def update_document(
         )
 
     document.content_json = new_content
+    # A previously exported PDF no longer matches the edited content.
+    document.pdf_path = None
 
     max_version = (
         await db.execute(

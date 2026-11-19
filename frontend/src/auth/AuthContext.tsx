@@ -1,5 +1,11 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
-import { api, clearSession, storeSession, TOKEN_KEYS } from "../api/client";
+import {
+  api,
+  clearSession,
+  storeSession,
+  storeUser,
+  TOKEN_KEYS,
+} from "../api/client";
 import type { LoginRequest, SignupRequest, TokenResponse, User } from "../types";
 
 interface AuthContextValue {
@@ -7,6 +13,7 @@ interface AuthContextValue {
   login: (payload: LoginRequest) => Promise<User>;
   signup: (payload: SignupRequest) => Promise<User>;
   logout: () => void;
+  updateUser: (user: User) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -44,8 +51,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }
 
+  function updateUser(nextUser: User): void {
+    storeUser(nextUser);
+    setUser(nextUser);
+  }
+
   return (
-    <AuthContext.Provider value={{ user, login, signup, logout }}>
+    <AuthContext.Provider value={{ user, login, signup, logout, updateUser }}>
       {children}
     </AuthContext.Provider>
   );

@@ -16,7 +16,10 @@ import type {
   SectionSchemaItem,
 } from "../types";
 import { formatDateTime } from "../utils/date";
-import { downloadDocumentDocx } from "../utils/download";
+import {
+  downloadDocumentDocx,
+  downloadDocumentPdf,
+} from "../utils/download";
 
 const STATUS_LABELS: Record<string, string> = {
   draft: "Draft",
@@ -48,6 +51,7 @@ export default function DocumentViewerPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   // Edit mode state
   const [editMode, setEditMode] = useState(false);
@@ -209,6 +213,20 @@ export default function DocumentViewerPage() {
     }
   }
 
+  async function handleDownloadPdf() {
+    if (!id || !doc) return;
+    setDownloadingPdf(true);
+    try {
+      await downloadDocumentPdf(id, doc.title);
+      toast.success("PDF download started.");
+    } catch {
+      setError("Failed to export the PDF. Please try again.");
+      toast.error("Failed to export the PDF. Please try again.");
+    } finally {
+      setDownloadingPdf(false);
+    }
+  }
+
   async function handleSubmit() {
     if (!id || submitting) return;
     setSubmitting(true);
@@ -346,6 +364,14 @@ export default function DocumentViewerPage() {
                 disabled={downloading}
               >
                 {downloading ? "Downloading..." : "Download .docx"}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={handleDownloadPdf}
+                disabled={downloadingPdf}
+              >
+                {downloadingPdf ? "Preparing PDF..." : "Download .pdf"}
               </button>
               <button
                 type="button"

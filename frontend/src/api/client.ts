@@ -29,7 +29,11 @@ export function getStoredTokens(): { access: string | null; refresh: string | nu
 export function storeSession(data: TokenResponse): void {
   localStorage.setItem(TOKEN_KEYS.access, data.access_token);
   localStorage.setItem(TOKEN_KEYS.refresh, data.refresh_token);
-  localStorage.setItem(TOKEN_KEYS.user, JSON.stringify(data.user));
+  storeUser(data.user);
+}
+
+export function storeUser(user: TokenResponse["user"]): void {
+  localStorage.setItem(TOKEN_KEYS.user, JSON.stringify(user));
 }
 
 export function clearSession(): void {
