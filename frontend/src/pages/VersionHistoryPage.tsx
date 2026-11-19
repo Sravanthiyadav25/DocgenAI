@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api, apiErrorMessage } from "../api/client";
+import { restoreDocumentVersion } from "../api/documents";
 import { useToast } from "../components/Toast";
 import { RotateCcw } from "../components/icons";
+import { ConfirmDialog } from "../components/ui/Controls";
 import { EmptyState, LoadingRow } from "../components/ui/Primitives";
-import type { VersionDetail, VersionListItem } from "../types";
+import type { DocumentOut, VersionDetail, VersionListItem } from "../types";
 
 export default function VersionHistoryPage() {
   const { id } = useParams<{ id: string }>();
@@ -12,20 +14,27 @@ export default function VersionHistoryPage() {
   const toast = useToast();
 
   const [versions, setVersions] = useState<VersionListItem[]>([]);
+  const [document, setDocument] = useState<DocumentOut | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [expanded, setExpanded] = useState<number | null>(null);
   const [detail, setDetail] = useState<VersionDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [restoreTarget, setRestoreTarget] = useState<number | null>(null);
+  const [restoring, setRestoring] = useState(false);
 
   const loadVersions = useCallback(async () => {
     if (!id) return;
     setLoading(true);
     setError(null);
     try {
-      const { data } = await api.get<VersionListItem[]>(`/documents/${id}/versions`);
-      setVersions(data);
+      const [versionsResponse, documentResponse] = await Promise.all([
+        api.get<VersionListItem[]>(`/documents/${id}/versions`),
+        api.get<DocumentOut>(`/documents/${id}`),
+      ]);
+      setVersions(versionsResponse.data);
+      setDocument(documentResponse.data);
     } catch (err) {
       const message = apiErrorMessage(err);
       setError(message);
@@ -59,6 +68,28 @@ export default function VersionHistoryPage() {
       setDetailLoading(false);
     }
   }
+
+  async function handleRestore() {
+    if (!id || restoreTarget === null || restoring) return;
+    setRestoring(true);
+    try {
+      await restoreDocumentVersion(id, restoreTarget);
+      toast.success(`Restored v${restoreTarget} as a new version.`);
+      setRestoreTarget(null);
+      setExpanded(null);
+      setDetail(null);
+      navigate(`/documents/${id}`);
+    } catch (err) {
+      const message = apiErrorMessage(err);
+      setError(message);
+      toast.error(message);
+    } finally {
+      setRestoring(false);
+    }
+  }
+
+  const locked =
+    document?.status === "submitted" || document?.status === "approved";
 
   if (loading) {
     return (
@@ -169,6 +200,29 @@ export default function VersionHistoryPage() {
                           ),
                         )}
                       </div>
+                      <div className="actions">
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={locked}
+                          title={
+                            locked
+                              ? `Restore is unavailable while the document is ${document?.status}.`
+                              : undefined
+                          }
+                          onClick={() => setRestoreTarget(v.version_number)}
+                        >
+                          <RotateCcw size={15} />
+                          {locked ? "Restore unavailable" : "Restore this version"}
+                        </button>
+                      </div>
+                      {locked && (
+                        <p className="field-hint">
+                          Restore is unavailable while the document is{" "}
+                          {document?.status}. Submit it for review again only after
+                          restoring a draft.
+                        </p>
+                      )}
                     </div>
                   )}
                 </div>
@@ -178,6 +232,19 @@ export default function VersionHistoryPage() {
         })}
       </div>
       )}
+
+      <ConfirmDialog
+        open={restoreTarget !== null}
+        title={`Restore v${restoreTarget}`}
+        message={
+          restoreTarget === null
+            ? undefined
+            : `Replace the current content with v${restoreTarget}? This creates a new version and keeps all existing history.`
+        }
+        confirmLabel={restoring ? "Restoring..." : "Restore version"}
+        onConfirm={handleRestore}
+        onCancel={() => setRestoreTarget(null)}
+      />
     </div>
   );
 }

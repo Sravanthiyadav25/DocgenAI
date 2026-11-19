@@ -11,6 +11,7 @@ import { useToast } from "./Toast";
 const NAV_ITEMS = [
   { to: "/", label: "Dashboard", end: true },
   { to: "/document-types", label: "Document Types", end: false },
+  { to: "/documents/custom", label: "Custom Document", end: false },
   { to: "/documents", label: "My Documents", end: false },
   { to: "/scan", label: "Document Scanner", end: false },
 ] as const;

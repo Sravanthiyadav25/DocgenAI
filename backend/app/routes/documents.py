@@ -1,10 +1,11 @@
+import copy
 import logging
 import re
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
@@ -231,19 +232,14 @@ async def _get_or_create_custom_document_type(
     name = payload.title.strip()
     existing = (
         await db.execute(
-            select(DocumentType).where(
-                DocumentType.name == name,
-                DocumentType.is_system_default.is_(False),
-            )
+            select(DocumentType).where(func.lower(DocumentType.name) == name.lower())
         )
     ).scalar_one_or_none()
     if existing is not None:
-        if existing.created_by != current_user.id:
-            raise HTTPException(
-                status_code=409,
-                detail="A custom document type with this name already exists",
-            )
-        return existing
+        raise HTTPException(
+            status_code=409,
+            detail="A document type with this name already exists. Choose another title.",
+        )
 
     document_type = DocumentType(
         name=name,
@@ -749,3 +745,52 @@ async def get_version(
         raise HTTPException(status_code=404, detail="Version not found")
 
     return VersionDetailOut.model_validate(version)
+
+
+@router.post(
+    "/{document_id}/versions/{version_number}/restore",
+    response_model=DocumentOut,
+)
+async def restore_document_version(
+    document_id: uuid.UUID,
+    version_number: int,
+    db: AsyncSession = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
+) -> DocumentOut:
+    document = await _get_owned_document(document_id, db, current_user)
+    _ensure_editable(document)
+
+    version = (
+        await db.execute(
+            select(DocumentVersion).where(
+                DocumentVersion.document_id == document.id,
+                DocumentVersion.version_number == version_number,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if version is None:
+        raise HTTPException(status_code=404, detail="Version not found")
+
+    content = copy.deepcopy(version.content_json)
+    max_version = await db.scalar(
+        select(func.max(DocumentVersion.version_number)).where(
+            DocumentVersion.document_id == document.id
+        )
+    )
+
+    document.content_json = content
+    document.docx_path = None
+    document.pdf_path = None
+    db.add(
+        DocumentVersion(
+            document_id=document.id,
+            version_number=(max_version or 0) + 1,
+            content_json=copy.deepcopy(content),
+            edited_by=current_user.id,
+        )
+    )
+
+    await db.commit()
+    await db.refresh(document)
+    return DocumentOut.model_validate(document)

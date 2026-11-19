@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { api, apiErrorMessage } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { useToast } from "../components/Toast";
-import { FileText, Inbox, Plus, Search, Wand2 } from "../components/icons";
+import { FileText, Inbox, Plus, Search, Sparkles, Wand2 } from "../components/icons";
 import { FilterChips, Modal, SearchInput } from "../components/ui/Controls";
 import { EmptyState, SkeletonCardGrid } from "../components/ui/Primitives";
 import type {
@@ -154,16 +154,22 @@ export default function DocumentTypesPage() {
             Templates that define the sections an AI-generated document must contain.
           </p>
         </div>
-        {isAdmin && (
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => setShowCreate(true)}
-          >
-            <Plus size={16} />
-            New document type
-          </button>
-        )}
+        <div className="actions">
+          <Link to="/documents/custom" className="btn">
+            <Sparkles size={16} />
+            Custom document
+          </Link>
+          {isAdmin && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setShowCreate(true)}
+            >
+              <Plus size={16} />
+              New document type
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="filter-bar">

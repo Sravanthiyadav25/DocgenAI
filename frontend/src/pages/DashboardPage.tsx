@@ -11,6 +11,7 @@ import {
   LayoutTemplate,
   Search,
   Settings,
+  Sparkles,
   Users,
   Wand2,
 } from "../components/icons";
@@ -90,8 +91,7 @@ export default function DashboardPage() {
     return {
       total: list.length,
       draft: list.filter((d) => d.status === "draft").length,
-      inReview: list.filter((d) => d.status === "submitted" || d.status === "reviewed")
-        .length,
+      inReview: list.filter((d) => d.status === "submitted").length,
       approved: list.filter((d) => d.status === "approved").length,
     };
   }, [docs]);
@@ -245,6 +245,15 @@ export default function DashboardPage() {
                 <span className="link-row-main">
                   <span className="link-row-title">Document types</span>
                   <span className="link-row-hint">Pick what to generate</span>
+                </span>
+              </Link>
+              <Link to="/documents/custom" className="link-row">
+                <span className="link-row-icon" aria-hidden="true">
+                  <Sparkles size={16} />
+                </span>
+                <span className="link-row-main">
+                  <span className="link-row-title">Custom document</span>
+                  <span className="link-row-hint">Describe it and let AI draft it</span>
                 </span>
               </Link>
               <Link to="/documents" className="link-row">

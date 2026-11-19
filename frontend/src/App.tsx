@@ -3,6 +3,7 @@ import Layout from "./components/Layout";
 import PageTransition from "./components/PageTransition";
 import ProtectedRoute from "./components/ProtectedRoute";
 import AnalyticsPage from "./pages/AnalyticsPage";
+import CustomDocumentPage from "./pages/CustomDocumentPage";
 import DashboardPage from "./pages/DashboardPage";
 import DocumentTypesPage from "./pages/DocumentTypesPage";
 import DocumentsPage from "./pages/DocumentsPage";
@@ -45,6 +46,7 @@ export default function App() {
         <Route path="/document-types" element={<DocumentTypesPage />} />
         <Route path="/document-types/:id/generate" element={<GenerateDocumentPage />} />
         <Route path="/documents" element={<DocumentsPage />} />
+        <Route path="/documents/custom" element={<CustomDocumentPage />} />
         <Route path="/documents/:id" element={<DocumentViewerPage />} />
         <Route path="/documents/:id/versions" element={<VersionHistoryPage />} />
         <Route path="/scan" element={<ScanPage />} />

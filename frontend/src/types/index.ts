@@ -68,6 +68,22 @@ export interface GenerateRequest {
   field_values: Record<string, string>;
 }
 
+export interface CustomProposeRequest {
+  title: string;
+  description: string;
+}
+
+export interface StructureProposal {
+  sections: SectionSchemaItem[];
+}
+
+export interface CustomConfirmRequest {
+  title: string;
+  description: string;
+  sections: SectionSchemaItem[];
+  field_values: Record<string, string>;
+}
+
 export interface DocumentOut {
   id: string;
   user_id: string;

@@ -25,7 +25,6 @@ import {
 const STATUS_LABELS: Record<string, string> = {
   draft: "Draft",
   submitted: "Submitted",
-  reviewed: "Reviewed",
   approved: "Approved",
 };
 
@@ -289,9 +288,7 @@ export default function DocumentViewerPage() {
   const isOwner = !!user && !!doc && doc.user_id === user.id;
   const isAdmin = user?.role === "admin";
   const locked =
-    doc?.status === "submitted" ||
-    doc?.status === "reviewed" ||
-    doc?.status === "approved";
+    doc?.status === "submitted" || doc?.status === "approved";
   const latestRejection = [...approvals].reverse().find((a) => a.action === "rejected");
 
   return (

@@ -7,12 +7,11 @@ import {
   FileText,
   GraduationCap,
   LayoutTemplate,
-  Users,
   type IconComponent,
 } from "../components/icons";
 import type { DocumentCategory } from "../types";
 
-export type DocumentStatus = "draft" | "submitted" | "reviewed" | "approved";
+export type DocumentStatus = "draft" | "submitted" | "approved";
 
 export interface StatusMeta {
   label: string;
@@ -24,7 +23,6 @@ export interface StatusMeta {
 export const STATUS_META: Record<DocumentStatus, StatusMeta> = {
   draft: { label: "Draft", icon: FileText, className: "badge-draft" },
   submitted: { label: "Submitted", icon: Clock, className: "badge-submitted" },
-  reviewed: { label: "In review", icon: Users, className: "badge-reviewed" },
   approved: { label: "Approved", icon: CircleCheck, className: "badge-approved" },
 };
 
@@ -86,7 +84,7 @@ export interface StatusFilterOption {
 export const STATUS_FILTERS: StatusFilterOption[] = [
   { id: "all", label: "All", statuses: null },
   { id: "draft", label: "Draft", statuses: ["draft"] },
-  { id: "in_review", label: "In Review", statuses: ["submitted", "reviewed"] },
+  { id: "in_review", label: "In Review", statuses: ["submitted"] },
   { id: "approved", label: "Approved", statuses: ["approved"] },
 ];
 

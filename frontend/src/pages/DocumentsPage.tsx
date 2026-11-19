@@ -33,12 +33,6 @@ import {
 
 type ViewMode = "list" | "grid";
 
-/**
- * The backend enum is exactly draft/submitted/reviewed/approved, so these four
- * chips cover every row. If a status is ever added server-side it falls back to
- * "Draft" styling rather than disappearing from the list.
- */
-
 const STATUS_CHIPS: Array<{ id: StatusFilterId; label: string }> = [
   { id: "all", label: "All" },
   { id: "draft", label: "Draft" },

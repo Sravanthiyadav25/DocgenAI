@@ -46,9 +46,24 @@ export function apiErrorMessage(error: unknown): string {
   if (axios.isAxiosError(error)) {
     const detail = (error.response?.data as { detail?: unknown } | undefined)?.detail;
     if (typeof detail === "string") return detail;
+    if (Array.isArray(detail)) {
+      const messages = detail
+        .map((item) =>
+          typeof item === "object" && item !== null && "msg" in item
+            ? String((item as { msg?: unknown }).msg ?? "Invalid value")
+            : String(item),
+        )
+        .filter(Boolean);
+      if (messages.length > 0) return messages.join("; ");
+    }
   }
   if (error instanceof Error && error.message) return error.message;
   return "Something went wrong. Please try again.";
+}
+
+export function apiErrorStatus(error: unknown): number | null {
+  if (axios.isAxiosError(error)) return error.response?.status ?? null;
+  return null;
 }
 
 export const api = axios.create({ baseURL: API_BASE });

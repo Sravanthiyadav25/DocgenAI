@@ -5,7 +5,7 @@ import { approveDocument, getReviewQueue, rejectDocument } from "../api/document
 import { useAuth } from "../auth/AuthContext";
 import { useToast } from "../components/Toast";
 import { Check, Clock, Eye, Inbox, Search, X } from "../components/icons";
-import { ConfirmDialog, Modal, SearchInput } from "../components/ui/Controls";
+import { Modal, SearchInput } from "../components/ui/Controls";
 import { EmptyState, SkeletonRowList } from "../components/ui/Primitives";
 import type { ReviewQueueItem } from "../types";
 import { formatRelative } from "../utils/date";
@@ -24,6 +24,8 @@ export default function ReviewQueuePage() {
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const [approveTarget, setApproveTarget] = useState<ReviewQueueItem | null>(null);
+  const [approveRemarks, setApproveRemarks] = useState("");
+  const [approveError, setApproveError] = useState<string | null>(null);
   const [rejectTarget, setRejectTarget] = useState<ReviewQueueItem | null>(null);
   const [rejectRemarks, setRejectRemarks] = useState("");
   const [rejectError, setRejectError] = useState<string | null>(null);
@@ -63,17 +65,27 @@ export default function ReviewQueuePage() {
     );
   }, [items, search]);
 
+  function openApprove(item: ReviewQueueItem) {
+    setApproveTarget(item);
+    setApproveRemarks("");
+    setApproveError(null);
+  }
+
   async function handleApprove() {
     if (!approveTarget || busyId) return;
     const target = approveTarget;
     setBusyId(target.id);
     try {
-      await approveDocument(target.id);
+      await approveDocument(target.id, approveRemarks);
       setItems((prev) => prev.filter((item) => item.id !== target.id));
       setApproveTarget(null);
+      setApproveRemarks("");
+      setApproveError(null);
       toast.success(`Approved "${target.title}".`);
     } catch (err) {
-      toast.error(apiErrorMessage(err));
+      const message = apiErrorMessage(err);
+      setApproveError(message);
+      toast.error(message);
     } finally {
       setBusyId(null);
     }
@@ -215,7 +227,7 @@ export default function ReviewQueuePage() {
                   <button
                     type="button"
                     className="btn btn-sm btn-primary"
-                    onClick={() => setApproveTarget(item)}
+                    onClick={() => openApprove(item)}
                     disabled={busyId === item.id}
                   >
                     <Check size={15} />
@@ -237,7 +249,7 @@ export default function ReviewQueuePage() {
         </div>
       )}
 
-      <ConfirmDialog
+      <Modal
         open={!!approveTarget}
         title="Approve document"
         message={
@@ -245,10 +257,43 @@ export default function ReviewQueuePage() {
             ? `Approve "${approveTarget.title}"? The owner will see it as approved and it becomes read-only.`
             : undefined
         }
-        confirmLabel={busyId ? "Approving..." : "Approve"}
-        onConfirm={handleApprove}
-        onCancel={() => setApproveTarget(null)}
-      />
+        onClose={() => setApproveTarget(null)}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setApproveTarget(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleApprove}
+              disabled={!!busyId}
+            >
+              {busyId ? "Approving..." : "Approve"}
+            </button>
+          </>
+        }
+      >
+        <label className="field">
+          <span>Approval notes (optional)</span>
+          <textarea
+            rows={4}
+            maxLength={2000}
+            value={approveRemarks}
+            onChange={(event) => {
+              setApproveRemarks(event.target.value);
+              setApproveError(null);
+            }}
+            placeholder="Add any context for the approval history..."
+          />
+        </label>
+        {approveError && <div className="alert alert-error">{approveError}</div>}
+        <p className="field-hint">{approveRemarks.trim().length}/2000 characters</p>
+      </Modal>
 
       <Modal
         open={!!rejectTarget}
