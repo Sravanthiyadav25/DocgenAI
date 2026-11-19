@@ -1,4 +1,5 @@
-import { api } from "../api/client";
+import axios from "axios";
+import { api, apiErrorMessage } from "../api/client";
 
 const DOCX_MIME =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -29,16 +30,36 @@ export function pdfFilename(title: string | null | undefined): string {
   return exportFilename(title, "pdf");
 }
 
+async function exportErrorMessage(error: unknown): Promise<string> {
+  if (axios.isAxiosError(error)) {
+    const data: unknown = error.response?.data;
+    if (data instanceof Blob) {
+      try {
+        const parsed = JSON.parse(await data.text()) as { detail?: unknown };
+        if (typeof parsed.detail === "string" && parsed.detail) {
+          return parsed.detail;
+        }
+      } catch {}
+    }
+  }
+  return apiErrorMessage(error);
+}
+
 async function downloadExport(
   documentId: string,
   title: string | null | undefined,
   format: "docx" | "pdf",
 ): Promise<void> {
-  const response = await api.post(
-    `/documents/${documentId}/export?format=${format}`,
-    null,
-    { responseType: "blob" },
-  );
+  let response;
+  try {
+    response = await api.post(
+      `/documents/${documentId}/export?format=${format}`,
+      null,
+      { responseType: "blob" },
+    );
+  } catch (err) {
+    throw new Error(await exportErrorMessage(err));
+  }
 
   const blob = new Blob([response.data], {
     type: format === "pdf" ? PDF_MIME : DOCX_MIME,

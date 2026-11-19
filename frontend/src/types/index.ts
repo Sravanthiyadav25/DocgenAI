@@ -162,3 +162,41 @@ export interface ReviewQueueItem extends DocumentListItemOut {
   owner_email: string | null;
   submitted_at: string | null;
 }
+
+export interface MonthCount {
+  month: string;
+  count: number;
+}
+
+export interface NamedCount {
+  name: string;
+  count: number;
+  category: DocumentCategory | null;
+}
+
+export interface CategoryCount {
+  category: DocumentCategory;
+  count: number;
+}
+
+export interface StatusCounts {
+  draft: number;
+  submitted: number;
+  approved: number;
+}
+
+export interface AnalyticsTotals {
+  users: number;
+  documents: number;
+  versions: number;
+}
+
+export interface AnalyticsData {
+  documents_per_month: MonthCount[];
+  documents_by_type: NamedCount[];
+  documents_by_category: CategoryCount[];
+  documents_by_status: StatusCounts;
+  average_versions_per_document: number;
+  average_approval_hours: number | null;
+  totals: AnalyticsTotals;
+}

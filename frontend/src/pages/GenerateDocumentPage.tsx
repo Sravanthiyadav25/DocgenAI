@@ -46,6 +46,7 @@ export default function GenerateDocumentPage() {
   const [titleError, setTitleError] = useState<string | null>(null);
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [generationError, setGenerationError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const elapsedMs = useElapsed(stage === "generating", attempt);
@@ -118,7 +119,7 @@ export default function GenerateDocumentPage() {
       filled,
       required,
       total: sections.length,
-      ready: required > 0 && requiredFilled === required,
+      ready: required === 0 ? filled > 0 : requiredFilled === required,
     };
   }, [docType, fieldValues]);
 
@@ -187,6 +188,7 @@ export default function GenerateDocumentPage() {
     }
 
     setAttempt((n) => n + 1);
+    setGenerationError(null);
     setStage("generating");
     setSubmitting(true);
 
@@ -201,6 +203,7 @@ export default function GenerateDocumentPage() {
       navigate(`/documents/${data.id}`, { replace: true });
     } catch (err) {
       const message = apiErrorMessage(err);
+      setGenerationError(message);
       toast.error(message);
       // Return to the form so the user can adjust and retry; the timer resets.
       setStage("form");
@@ -339,6 +342,10 @@ export default function GenerateDocumentPage() {
           );
         })}
       </div>
+
+      {generationError && (
+        <div className="alert alert-error">{generationError}</div>
+      )}
 
       <div className="page-split">
         <form

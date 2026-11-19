@@ -3,7 +3,6 @@ import { Link, useNavigate } from "react-router-dom";
 import { api, apiErrorMessage } from "../api/client";
 import {
   ArrowUpDown,
-  Copy,
   Download,
   Eye,
   FileText,
@@ -12,7 +11,6 @@ import {
   ListIcon,
   Pencil,
   Search,
-  Trash2,
   Wand2,
 } from "../components/icons";
 import { useToast } from "../components/Toast";
@@ -289,7 +287,7 @@ export default function DocumentsPage() {
                       },
                       {
                         id: "edit",
-                        label: "Edit",
+                        label: "Open and edit",
                         icon: <Pencil size={15} />,
                         onSelect: () => navigate(`/documents/${doc.id}`),
                       },
@@ -300,8 +298,6 @@ export default function DocumentsPage() {
                         disabled: downloadingId === doc.id,
                         onSelect: () => handleDownload(doc),
                       },
-                      // TODO(backend): no duplicate endpoint exists.
-                      { id: "duplicate", label: "Duplicate", icon: <Copy size={15} />, disabled: true, badge: "Soon" },
                       {
                         id: "pdf",
                         label:
@@ -312,8 +308,6 @@ export default function DocumentsPage() {
                         disabled: downloadingPdfId === doc.id,
                         onSelect: () => handleDownloadPdf(doc),
                       },
-                      // TODO(backend): no DELETE /documents/{id} route.
-                      { id: "delete", label: "Delete", icon: <Trash2 size={15} />, disabled: true, badge: "Soon", tone: "danger" },
                     ]}
                   />
                 </article>

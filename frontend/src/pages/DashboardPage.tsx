@@ -7,7 +7,9 @@ import {
   CircleCheck,
   Eye,
   FileText,
+  LayoutDashboard,
   LayoutTemplate,
+  Settings,
   Users,
   Wand2,
 } from "../components/icons";
@@ -35,22 +37,28 @@ export default function DashboardPage() {
   const navigate = useNavigate();
 
   const [docs, setDocs] = useState<DocumentListItemOut[] | null>(null);
+  const [docsLoading, setDocsLoading] = useState(true);
   const [typeCategories, setTypeCategories] = useState<Record<string, DocumentCategory>>({});
   const [docsError, setDocsError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let active = true;
+    setDocsLoading(true);
+    setDocsError(null);
 
     api
       .get<DocumentListItemOut[]>("/documents")
       .then(({ data }) => {
-        if (active) setDocs(Array.isArray(data) ? data : []);
+        if (!active) return;
+        setDocs(Array.isArray(data) ? data : []);
+        setDocsLoading(false);
       })
       .catch((err) => {
         if (!active) return;
         const message = apiErrorMessage(err);
-        setDocs([]);
         setDocsError(message);
+        setDocsLoading(false);
         toast.error(message);
       });
 
@@ -74,7 +82,7 @@ export default function DashboardPage() {
     return () => {
       active = false;
     };
-  }, [toast]);
+  }, [toast, reloadKey]);
 
   const stats = useMemo(() => {
     const list = docs ?? [];
@@ -96,7 +104,7 @@ export default function DashboardPage() {
 
   if (!user) return null;
 
-  const loading = docs === null;
+  const loading = docsLoading;
   const hasDocuments = (docs?.length ?? 0) > 0;
   const greeting = firstName(user.name);
 
@@ -166,9 +174,13 @@ export default function DashboardPage() {
               title="Could not load documents"
               message={docsError}
               action={
-                <Link to="/documents" className="btn">
-                  Open My Documents
-                </Link>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setReloadKey((key) => key + 1)}
+                >
+                  Try again
+                </button>
               }
             />
           ) : !hasDocuments ? (
@@ -243,6 +255,26 @@ export default function DashboardPage() {
                   <span className="link-row-hint">
                     {loading ? "Loading…" : `${stats.total} in total`}
                   </span>
+                </span>
+              </Link>
+              {user.role === "admin" && (
+                <Link to="/admin/analytics" className="link-row">
+                  <span className="link-row-icon" aria-hidden="true">
+                    <LayoutDashboard size={16} />
+                  </span>
+                  <span className="link-row-main">
+                    <span className="link-row-title">Analytics</span>
+                    <span className="link-row-hint">Platform-wide activity</span>
+                  </span>
+                </Link>
+              )}
+              <Link to="/settings" className="link-row">
+                <span className="link-row-icon" aria-hidden="true">
+                  <Settings size={16} />
+                </span>
+                <span className="link-row-main">
+                  <span className="link-row-title">Branding settings</span>
+                  <span className="link-row-hint">Logo and document colours</span>
                 </span>
               </Link>
             </div>

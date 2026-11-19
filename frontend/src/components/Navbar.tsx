@@ -37,6 +37,7 @@ export default function Navbar() {
       ? [
           ...NAV_ITEMS,
           { to: "/admin/review-queue", label: "Review Queue", end: false },
+          { to: "/admin/analytics", label: "Analytics", end: false },
         ]
       : [...NAV_ITEMS];
   const {

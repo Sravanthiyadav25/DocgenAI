@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, apiErrorMessage } from "../api/client";
 import { useToast } from "../components/Toast";
+import { Inbox } from "../components/icons";
+import { EmptyState, LoadingRow } from "../components/ui/Primitives";
 import type { Comment } from "../types";
 
 interface CommentsPanelProps {
@@ -41,17 +43,21 @@ export default function CommentsPanel({
   const toast = useToast();
   const [comments, setComments] = useState<Comment[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [sectionKey, setSectionKey] = useState("");
   const [draft, setDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const loadComments = useCallback(async () => {
+    setError(null);
     try {
       const { data } = await api.get<Comment[]>(`/documents/${documentId}/comments`);
       setComments(data);
     } catch (err) {
-      toast.error(apiErrorMessage(err));
+      const message = apiErrorMessage(err);
+      setError(message);
+      toast.error(message);
     } finally {
       setLoading(false);
     }
@@ -131,10 +137,23 @@ export default function CommentsPanel({
         </button>
       </form>
 
-      {loading && <p className="muted">Loading comments...</p>}
+      {loading && <LoadingRow label="Loading comments…" />}
 
-      {!loading && comments.length === 0 && (
-        <p className="muted">No comments yet. Start the discussion above.</p>
+      {!loading && error && (
+        <div className="alert alert-error">
+          {error}
+          <button type="button" className="btn btn-sm" onClick={loadComments}>
+            Try again
+          </button>
+        </div>
+      )}
+
+      {!loading && !error && comments.length === 0 && (
+        <EmptyState
+          icon={Inbox}
+          title="No comments yet"
+          message="Start the discussion above."
+        />
       )}
 
       {!loading &&

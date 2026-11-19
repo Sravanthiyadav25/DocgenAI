@@ -167,7 +167,10 @@ export default function SettingsPage() {
                 value={orgName}
                 maxLength={200}
                 placeholder="Acme Inc."
-                onChange={(event) => setOrgName(event.target.value)}
+                onChange={(event) => {
+                  setError(null);
+                  setOrgName(event.target.value);
+                }}
               />
               <span className="field-hint">
                 Displayed in document headers and covers.
@@ -185,7 +188,10 @@ export default function SettingsPage() {
                   className="color-picker"
                   value={displayColor}
                   aria-label="Choose brand color"
-                  onChange={(event) => setBrandColor(event.target.value)}
+                  onChange={(event) => {
+                    setError(null);
+                    setBrandColor(event.target.value);
+                  }}
                 />
                 <input
                   type="text"
@@ -194,12 +200,18 @@ export default function SettingsPage() {
                   maxLength={7}
                   placeholder={DEFAULT_COLOR}
                   spellCheck={false}
-                  onChange={(event) => setBrandColor(event.target.value)}
+                  onChange={(event) => {
+                    setError(null);
+                    setBrandColor(event.target.value);
+                  }}
                 />
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => setBrandColor("")}
+                  onClick={() => {
+                    setError(null);
+                    setBrandColor("");
+                  }}
                   disabled={!brandColor}
                 >
                   Use default

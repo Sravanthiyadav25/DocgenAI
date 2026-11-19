@@ -33,12 +33,6 @@ export function usePresence(documentId: string | undefined): PresenceState {
     }
 
     closedRef.current = false;
-    const { access } = getStoredTokens();
-    if (!access) {
-      setViewers([]);
-      setConnected(false);
-      return;
-    }
 
     let socket: WebSocket | null = null;
 
@@ -51,6 +45,8 @@ export function usePresence(documentId: string | undefined): PresenceState {
 
     const connect = () => {
       if (closedRef.current) return;
+      const { access } = getStoredTokens();
+      if (!access) return;
       socket = new WebSocket(
         buildWebSocketUrl(`/ws/documents/${documentId}`, access),
       );

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api, apiErrorMessage } from "../api/client";
 import { useToast } from "../components/Toast";
+import { RotateCcw } from "../components/icons";
+import { EmptyState, LoadingRow } from "../components/ui/Primitives";
 import type { VersionDetail, VersionListItem } from "../types";
 
 export default function VersionHistoryPage() {
@@ -20,6 +22,7 @@ export default function VersionHistoryPage() {
   const loadVersions = useCallback(async () => {
     if (!id) return;
     setLoading(true);
+    setError(null);
     try {
       const { data } = await api.get<VersionListItem[]>(`/documents/${id}/versions`);
       setVersions(data);
@@ -60,7 +63,7 @@ export default function VersionHistoryPage() {
   if (loading) {
     return (
       <div className="page">
-        <p className="muted">Loading versions...</p>
+        <LoadingRow label="Loading versions…" />
       </div>
     );
   }
@@ -69,9 +72,14 @@ export default function VersionHistoryPage() {
     return (
       <div className="page">
         <div className="alert alert-error">{error}</div>
-        <button type="button" className="btn" onClick={() => navigate(`/documents/${id}`)}>
-          Back to Document
-        </button>
+        <div className="actions">
+          <button type="button" className="btn btn-primary" onClick={loadVersions}>
+            Try again
+          </button>
+          <button type="button" className="btn" onClick={() => navigate(`/documents/${id}`)}>
+            Back to Document
+          </button>
+        </div>
       </div>
     );
   }
@@ -94,15 +102,33 @@ export default function VersionHistoryPage() {
         </div>
       </div>
 
+      {error && versions.length > 0 && (
+        <div className="alert alert-error">{error}</div>
+      )}
+
+      {versions.length === 0 ? (
+        <EmptyState
+          icon={RotateCcw}
+          title="No versions yet"
+          message="Edits and regenerations will appear here as new versions."
+          action={
+            <button type="button" className="btn" onClick={() => navigate(`/documents/${id}`)}>
+              Back to Document
+            </button>
+          }
+        />
+      ) : (
       <div className="version-list">
         {versions.map((v) => {
           const isExpanded = expanded === v.version_number;
           const date = new Date(v.created_at).toLocaleString();
           return (
             <div className="version-card" key={v.id}>
-              <div
+              <button
+                type="button"
                 className="version-card-header"
                 onClick={() => toggleVersion(v.version_number)}
+                aria-expanded={isExpanded}
               >
                 <div className="version-card-left">
                   <span className="version-number">v{v.version_number}</span>
@@ -119,10 +145,10 @@ export default function VersionHistoryPage() {
                   )}
                   <span className="version-expand-icon">{isExpanded ? "\u2212" : "+"}</span>
                 </div>
-              </div>
+              </button>
               {isExpanded && (
                 <div className="version-card-body">
-                  {detailLoading && <p className="muted">Loading content...</p>}
+                  {detailLoading && <LoadingRow label="Loading content…" />}
                   {!detailLoading && detail && (
                     <div className="version-content">
                       {v.changed_sections.length > 0 && (
@@ -151,6 +177,7 @@ export default function VersionHistoryPage() {
           );
         })}
       </div>
+      )}
     </div>
   );
 }

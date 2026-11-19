@@ -6,6 +6,7 @@ import CommentsPanel from "../components/CommentsPanel";
 import { useToast } from "../components/Toast";
 import { AlertCircle, Check, Clock } from "../components/icons";
 import { ConfirmDialog } from "../components/ui/Controls";
+import { EmptyState, LoadingRow } from "../components/ui/Primitives";
 import { useAuth } from "../auth/AuthContext";
 import { usePresence } from "../hooks/usePresence";
 import type {
@@ -205,9 +206,10 @@ export default function DocumentViewerPage() {
     try {
       await downloadDocumentDocx(id, doc.title);
       toast.success("Download started.");
-    } catch {
-      setError("Failed to download the document. Please try again.");
-      toast.error("Failed to download the document. Please try again.");
+    } catch (err) {
+      const message = apiErrorMessage(err);
+      setError(message);
+      toast.error(message);
     } finally {
       setDownloading(false);
     }
@@ -219,9 +221,10 @@ export default function DocumentViewerPage() {
     try {
       await downloadDocumentPdf(id, doc.title);
       toast.success("PDF download started.");
-    } catch {
-      setError("Failed to export the PDF. Please try again.");
-      toast.error("Failed to export the PDF. Please try again.");
+    } catch (err) {
+      const message = apiErrorMessage(err);
+      setError(message);
+      toast.error(message);
     } finally {
       setDownloadingPdf(false);
     }
@@ -248,7 +251,7 @@ export default function DocumentViewerPage() {
   if (loading) {
     return (
       <div className="page">
-        <p className="muted">Loading document...</p>
+        <LoadingRow label="Loading document…" />
       </div>
     );
   }
@@ -275,6 +278,7 @@ export default function DocumentViewerPage() {
   const orderedKeys = sections.length > 0
     ? sections.map((s) => s.key)
     : Object.keys(content);
+  const hasVisibleContent = editMode || orderedKeys.some((key) => Boolean(content[key]));
 
   const createdDate = doc ? new Date(doc.created_at).toLocaleDateString(undefined, {
     year: "numeric",
@@ -284,7 +288,10 @@ export default function DocumentViewerPage() {
 
   const isOwner = !!user && !!doc && doc.user_id === user.id;
   const isAdmin = user?.role === "admin";
-  const locked = doc?.status === "submitted" || doc?.status === "approved";
+  const locked =
+    doc?.status === "submitted" ||
+    doc?.status === "reviewed" ||
+    doc?.status === "approved";
   const latestRejection = [...approvals].reverse().find((a) => a.action === "rejected");
 
   return (
@@ -301,12 +308,12 @@ export default function DocumentViewerPage() {
             )}
             <span className="muted">{createdDate}</span>
             {versionCount > 0 && (
-              <span
+              <Link
+                to={`/documents/${id}/versions`}
                 className="muted link-like"
-                onClick={() => navigate(`/documents/${id}/versions`)}
               >
                 {versionCount} version{versionCount !== 1 ? "s" : ""}
-              </span>
+              </Link>
             )}
             {viewers.length > 1 && (
               <span className="presence-indicator" title={viewers.map((v) => v.user_name).join(", ")}>
@@ -411,8 +418,10 @@ export default function DocumentViewerPage() {
         </div>
       )}
 
+      {error && doc && <div className="alert alert-error">{error}</div>}
+
       <div className="viewer-body">
-        {orderedKeys.length === 0 && (
+        {!hasVisibleContent && (
           <p className="muted">No content was generated for this document.</p>
         )}
         {orderedKeys.map((key) => {
@@ -500,9 +509,11 @@ export default function DocumentViewerPage() {
             </span>
           </div>
           {approvals.length === 0 ? (
-            <p className="muted">
-              This document has not been submitted for review yet.
-            </p>
+            <EmptyState
+              icon={Clock}
+              title="No approval activity"
+              message="This document has not been submitted for review yet."
+            />
           ) : (
             <ol className="approval-list">
               {approvals.map((entry) => {

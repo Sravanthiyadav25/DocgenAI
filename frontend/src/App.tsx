@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import Layout from "./components/Layout";
 import PageTransition from "./components/PageTransition";
 import ProtectedRoute from "./components/ProtectedRoute";
+import AnalyticsPage from "./pages/AnalyticsPage";
 import DashboardPage from "./pages/DashboardPage";
 import DocumentTypesPage from "./pages/DocumentTypesPage";
 import DocumentsPage from "./pages/DocumentsPage";
@@ -46,7 +47,22 @@ export default function App() {
         <Route path="/documents/:id" element={<DocumentViewerPage />} />
         <Route path="/documents/:id/versions" element={<VersionHistoryPage />} />
         <Route path="/settings" element={<SettingsPage />} />
-        <Route path="/admin/review-queue" element={<ReviewQueuePage />} />
+        <Route
+          path="/admin/review-queue"
+          element={
+            <ProtectedRoute adminOnly>
+              <ReviewQueuePage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/analytics"
+          element={
+            <ProtectedRoute adminOnly>
+              <AnalyticsPage />
+            </ProtectedRoute>
+          }
+        />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

@@ -47,6 +47,7 @@ export function apiErrorMessage(error: unknown): string {
     const detail = (error.response?.data as { detail?: unknown } | undefined)?.detail;
     if (typeof detail === "string") return detail;
   }
+  if (error instanceof Error && error.message) return error.message;
   return "Something went wrong. Please try again.";
 }
 
@@ -69,28 +70,41 @@ api.interceptors.response.use(
       | (InternalAxiosRequestConfig & { _retried?: boolean })
       | undefined;
     const { refresh } = getStoredTokens();
+    const url = original?.url ?? "";
+    const isAuthRequest =
+      url.includes("/auth/login") ||
+      url.includes("/auth/refresh") ||
+      url.includes("/auth/signup");
 
-    if (error.response?.status === 401 && original && !original._retried && refresh) {
-      original._retried = true;
-      try {
-        if (!refreshPromise) {
-          refreshPromise = axios
-            .post<TokenResponse>(`${API_BASE}/auth/refresh`, { refresh_token: refresh })
-            .then((res) => {
-              storeSession(res.data);
-              return res.data.access_token;
-            })
-            .finally(() => {
-              refreshPromise = null;
-            });
+    if (error.response?.status === 401 && original && !isAuthRequest) {
+      if (refresh && !original._retried) {
+        original._retried = true;
+        try {
+          if (!refreshPromise) {
+            refreshPromise = axios
+              .post<TokenResponse>(`${API_BASE}/auth/refresh`, {
+                refresh_token: refresh,
+              })
+              .then((res) => {
+                storeSession(res.data);
+                return res.data.access_token;
+              })
+              .finally(() => {
+                refreshPromise = null;
+              });
+          }
+          const access = await refreshPromise;
+          original.headers.Authorization = `Bearer ${access}`;
+          return api(original);
+        } catch {
+          clearSession();
+          window.location.href = "/login";
+          return Promise.reject(error);
         }
-        const access = await refreshPromise;
-        original.headers.Authorization = `Bearer ${access}`;
-        return api(original);
-      } catch {
-        clearSession();
-        window.location.href = "/login";
       }
+      clearSession();
+      window.location.href = "/login";
+      return Promise.reject(error);
     }
     return Promise.reject(error);
   },
