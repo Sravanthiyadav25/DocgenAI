@@ -14,6 +14,7 @@ from groq import (
     RateLimitError,
     AsyncGroq,
 )
+import httpx
 
 from app.core.config import settings
 from app.models.document_type import DocumentType
@@ -189,12 +190,26 @@ class GroqService:
                 if self._client_instance is None:
                     if not settings.GROQ_API_KEY:
                         raise GroqServiceError(502, "GROQ_API_KEY is not configured")
+                    http_client = httpx.AsyncClient(
+                        timeout=httpx.Timeout(
+                            connect=10.0,
+                            read=100.0,
+                            write=100.0,
+                            pool=10.0,
+                        )
+                    )
                     self._client_instance = AsyncGroq(
                         api_key=settings.GROQ_API_KEY,
-                        timeout=100.0,
                         max_retries=0,
+                        http_client=http_client,
                     )
         return self._client_instance
+
+    async def aclose(self) -> None:
+        async with self._client_lock:
+            if self._client_instance is not None:
+                await self._client_instance.close()
+                self._client_instance = None
 
     async def _chat(
         self,

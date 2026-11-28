@@ -1,4 +1,6 @@
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,12 +11,21 @@ from app.core.security import InvalidTokenError, decode_token
 from app.models.document import Document
 from app.models.user import User
 from app.routes import auth, comments, dashboard, document_types, documents, scans, users
+from app.services.groq_service import groq_service
 from app.websocket.connection_manager import ClientInfo, connection_manager
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    yield
+    await groq_service.aclose()
+
 
 app = FastAPI(
     title="DocuMind AI",
     description="AI document generation platform",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
