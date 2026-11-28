@@ -1,7 +1,9 @@
 """Groq-backed AI content generation with strict JSON extraction and retry."""
 
+import asyncio
 import json
 import logging
+import time
 from typing import Callable, TypeVar
 
 from groq import (
@@ -31,6 +33,12 @@ from app.services.prompt_blueprints import (
 )
 
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+if not logger.handlers:
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    logger.addHandler(handler)
+logger.propagate = False
 
 
 class GroqServiceError(Exception):
@@ -172,11 +180,21 @@ T = TypeVar("T")
 class GroqService:
     def __init__(self) -> None:
         self.model = settings.GROQ_MODEL
+        self._client_instance: AsyncGroq | None = None
+        self._client_lock = asyncio.Lock()
 
-    def _client(self) -> AsyncGroq:
-        if not settings.GROQ_API_KEY:
-            raise GroqServiceError(502, "GROQ_API_KEY is not configured")
-        return AsyncGroq(api_key=settings.GROQ_API_KEY, timeout=60.0)
+    async def _client(self) -> AsyncGroq:
+        if self._client_instance is None:
+            async with self._client_lock:
+                if self._client_instance is None:
+                    if not settings.GROQ_API_KEY:
+                        raise GroqServiceError(502, "GROQ_API_KEY is not configured")
+                    self._client_instance = AsyncGroq(
+                        api_key=settings.GROQ_API_KEY,
+                        timeout=100.0,
+                        max_retries=0,
+                    )
+        return self._client_instance
 
     async def _chat(
         self,
@@ -189,24 +207,24 @@ class GroqService:
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ]
-        client = self._client()
+        client = await self._client()
+        create_kwargs: dict[str, object] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0.2 if strict else 0.6,
+            "max_tokens": 4000,
+        }
+        if self.model.startswith("openai/gpt-oss"):
+            create_kwargs["reasoning_effort"] = "low"
         try:
             try:
                 response = await client.chat.completions.create(
-                    model=self.model,
-                    messages=messages,
-                    temperature=0.2 if strict else 0.6,
-                    max_tokens=4000,
+                    **create_kwargs,
                     response_format={"type": "json_object"},
                 )
             except BadRequestError:
                 logger.warning("Groq rejected response_format; retrying without it.")
-                response = await client.chat.completions.create(
-                    model=self.model,
-                    messages=messages,
-                    temperature=0.2 if strict else 0.6,
-                    max_tokens=4000,
-                )
+                response = await client.chat.completions.create(**create_kwargs)
             content = response.choices[0].message.content
             if not content:
                 raise GroqServiceError(502, "Groq returned an empty response")
@@ -216,7 +234,9 @@ class GroqService:
         except RateLimitError as exc:
             raise GroqServiceError(429, "AI service rate limit exceeded") from exc
         except APITimeoutError as exc:
-            raise GroqServiceError(504, "AI service timed out") from exc
+            raise GroqServiceError(
+                504, "The AI is taking longer than usual. Please try again."
+            ) from exc
         except APIConnectionError as exc:
             raise GroqServiceError(503, "AI service unreachable") from exc
         except BadRequestError as exc:
@@ -246,6 +266,7 @@ class GroqService:
         strict_retry_prompt: str,
         parse: Callable[[str], T],
         *,
+        operation: str,
         error_message: str,
     ) -> T:
         """Call Groq and parse the response, retrying once on parse failures.
@@ -253,19 +274,41 @@ class GroqService:
         A stricter instruction is appended on the retry attempt. Raises
         GroqServiceError(502) after a double failure.
         """
-        for attempt, strict in enumerate((False, True), start=1):
-            try:
-                prompt = user_prompt
-                if strict:
-                    prompt = f"{user_prompt}\n\n{strict_retry_prompt}"
-                raw = await self._chat(system_prompt, prompt, strict=strict)
-                return parse(raw)
-            except ValueError as exc:
-                if attempt == 2:
-                    raise GroqServiceError(502, error_message) from exc
-                logger.warning("AI response invalid on attempt %s: %s", attempt, exc)
+        started = time.perf_counter()
+        retried = False
+        try:
+            for attempt, strict in enumerate((False, True), start=1):
+                retried = attempt > 1
+                try:
+                    prompt = user_prompt
+                    if strict:
+                        prompt = f"{user_prompt}\n\n{strict_retry_prompt}"
+                    raw = await self._chat(system_prompt, prompt, strict=strict)
+                    result = parse(raw)
+                    logger.info(
+                        "Groq %s finished in %.2fs retry=%s model=%s",
+                        operation,
+                        time.perf_counter() - started,
+                        retried,
+                        self.model,
+                    )
+                    return result
+                except ValueError as exc:
+                    if attempt == 2:
+                        raise GroqServiceError(502, error_message) from exc
+                    logger.warning("AI response invalid on attempt %s: %s", attempt, exc)
 
-        raise GroqServiceError(502, error_message)  # pragma: no cover
+            raise GroqServiceError(502, error_message)  # pragma: no cover
+        except GroqServiceError as exc:
+            logger.warning(
+                "Groq %s failed in %.2fs retry=%s model=%s status=%s",
+                operation,
+                time.perf_counter() - started,
+                retried,
+                self.model,
+                exc.status_code,
+            )
+            raise
 
     async def generate_content(
         self, document_type: DocumentType, field_values: dict[str, str]
@@ -282,6 +325,7 @@ class GroqService:
             user_prompt,
             build_strict_retry_prompt(document_type),
             lambda raw: self._parse_and_validate(raw, document_type),
+            operation="generate_content",
             error_message=(
                 "The AI model returned invalid or incomplete content after retrying"
             ),
@@ -298,6 +342,7 @@ class GroqService:
             build_structure_proposal_user_prompt(title, description),
             build_structure_proposal_strict_retry_prompt(),
             normalize_proposed_sections,
+            operation="propose_structure",
             error_message=(
                 "The AI model returned an invalid structure after retrying"
             ),
@@ -315,6 +360,7 @@ class GroqService:
             build_scanner_user_prompt(extracted_text, expected_sections, document_label),
             build_scanner_strict_retry_prompt(),
             normalize_scan_feedback,
+            operation="score_document",
             error_message=(
                 "The AI model returned invalid scan feedback after retrying"
             ),
@@ -348,28 +394,47 @@ class GroqService:
             "Do not include any other text."
         )
 
-        for attempt, strict in enumerate((False, True), start=1):
-            try:
-                prompt = user_prompt
-                if strict:
-                    prompt = f"{user_prompt}\n\n{strict_retry}"
-                raw = await self._chat(system_prompt, prompt, strict=strict)
-                parsed = extract_json(raw)
-                text = parsed.get("text")
-                if not isinstance(text, str) or not text.strip():
-                    raise ValueError("Response missing non-empty 'text' key")
-                return text.strip()
-            except ValueError as exc:
-                if attempt == 2:
-                    raise GroqServiceError(
-                        502,
-                        "The AI model returned invalid content after retrying",
-                    ) from exc
-                logger.warning(
-                    "Section regen invalid on attempt %s: %s", attempt, exc
-                )
+        started = time.perf_counter()
+        retried = False
+        try:
+            for attempt, strict in enumerate((False, True), start=1):
+                retried = attempt > 1
+                try:
+                    prompt = user_prompt
+                    if strict:
+                        prompt = f"{user_prompt}\n\n{strict_retry}"
+                    raw = await self._chat(system_prompt, prompt, strict=strict)
+                    parsed = extract_json(raw)
+                    text = parsed.get("text")
+                    if not isinstance(text, str) or not text.strip():
+                        raise ValueError("Response missing non-empty 'text' key")
+                    logger.info(
+                        "Groq regenerate_section finished in %.2fs retry=%s model=%s",
+                        time.perf_counter() - started,
+                        retried,
+                        self.model,
+                    )
+                    return text.strip()
+                except ValueError as exc:
+                    if attempt == 2:
+                        raise GroqServiceError(
+                            502,
+                            "The AI model returned invalid content after retrying",
+                        ) from exc
+                    logger.warning(
+                        "Section regen invalid on attempt %s: %s", attempt, exc
+                    )
 
-        raise GroqServiceError(502, "The AI model returned invalid content after retrying")  # pragma: no cover
+            raise GroqServiceError(502, "The AI model returned invalid content after retrying")  # pragma: no cover
+        except GroqServiceError as exc:
+            logger.warning(
+                "Groq regenerate_section failed in %.2fs retry=%s model=%s status=%s",
+                time.perf_counter() - started,
+                retried,
+                self.model,
+                exc.status_code,
+            )
+            raise
 
 
 groq_service = GroqService()

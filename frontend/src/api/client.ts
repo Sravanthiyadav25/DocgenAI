@@ -56,6 +56,10 @@ export function apiErrorMessage(error: unknown): string {
         .filter(Boolean);
       if (messages.length > 0) return messages.join("; ");
     }
+    const status = error.response?.status;
+    if (detail == null && (status === 502 || status === 503 || status === 504)) {
+      return "The AI is taking longer than usual. Please try again.";
+    }
   }
   if (error instanceof Error && error.message) return error.message;
   return "Something went wrong. Please try again.";
