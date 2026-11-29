@@ -6,11 +6,17 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.models.document_type import DocumentCategory
 
 
+class TableHint(BaseModel):
+    caption: str = Field(default="", max_length=200)
+    columns: list[str] = Field(min_length=1, max_length=8)
+
+
 class SectionSchemaItem(BaseModel):
     key: str = Field(min_length=1, max_length=100)
     title: str = Field(min_length=1, max_length=200)
     description_for_ai: str = Field(default="", max_length=1000)
     required: bool = True
+    table: TableHint | None = None
 
 
 class DocumentTypeCreate(BaseModel):

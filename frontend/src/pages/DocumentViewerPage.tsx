@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, apiErrorMessage } from "../api/client";
 import { listApprovals, submitDocument } from "../api/documents";
@@ -39,6 +39,163 @@ const APPROVAL_ICONS: Record<ApprovalAction, typeof Clock> = {
   approved: Check,
   rejected: AlertCircle,
 };
+
+type ContentBlock =
+  | { kind: "paragraph" | "bullet" | "number" | "subheading"; text: string }
+  | { kind: "table"; caption: string; header: string[]; rows: string[][] };
+
+function splitTableRow(line: string): string[] {
+  let row = line.trim();
+  if (row.startsWith("|")) row = row.slice(1);
+  if (row.endsWith("|") && !row.endsWith("\\|")) row = row.slice(0, -1);
+  const cells: string[] = [];
+  let current = "";
+  for (let index = 0; index < row.length; index += 1) {
+    if (row[index] === "\\" && row[index + 1] === "|") {
+      current += "|";
+      index += 1;
+    } else if (row[index] === "|") {
+      cells.push(current.trim());
+      current = "";
+    } else {
+      current += row[index];
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function isSeparatorRow(line: string): boolean {
+  const cells = splitTableRow(line);
+  return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell));
+}
+
+function isTableCaption(line: string): boolean {
+  return /^Table:\s*\S/i.test(line.trim());
+}
+
+function parseContentBlocks(text: string): ContentBlock[] {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const blocks: ContentBlock[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (!line.trim()) continue;
+
+    const caption = line.trim().match(/^Table:\s*(.+)$/i);
+    if (
+      caption &&
+      index + 2 < lines.length &&
+      isSeparatorRow(lines[index + 2])
+    ) {
+      const header = splitTableRow(lines[index + 1]);
+      const rows: string[][] = [];
+      index += 2;
+      while (
+        index + 1 < lines.length &&
+        lines[index + 1].trim() &&
+        !isTableCaption(lines[index + 1]) &&
+        !isSeparatorRow(lines[index + 1])
+      ) {
+        const cells = splitTableRow(lines[index + 1]);
+        if (cells.length === header.length) rows.push(cells);
+        index += 1;
+      }
+      blocks.push({
+        kind: "table",
+        caption: caption[1].trim(),
+        header,
+        rows,
+      });
+      continue;
+    }
+
+    const subheading = line.match(/^\s*##\s+(.+)$/);
+    if (subheading) {
+      blocks.push({ kind: "subheading", text: subheading[1] });
+      continue;
+    }
+    const bullet = line.match(/^\s*[-•]\s+(.+)$/);
+    if (bullet) {
+      blocks.push({ kind: "bullet", text: bullet[1] });
+      continue;
+    }
+    const numbered = line.match(/^\s*\d+[.)]\s+(.+)$/);
+    if (numbered) {
+      blocks.push({ kind: "number", text: line.trim() });
+      continue;
+    }
+    blocks.push({ kind: "paragraph", text: line.trim() });
+  }
+  return blocks;
+}
+
+function renderInline(text: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const pattern = /\[ADD:[^\]]*\]|\*\*[^*]+\*\*|\*[^*]+\*/g;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > last) nodes.push(text.slice(last, match.index));
+    const token = match[0];
+    if (token.startsWith("[ADD:")) {
+      nodes.push(<mark className="placeholder" key={match.index}>{token}</mark>);
+    } else if (token.startsWith("**")) {
+      nodes.push(<strong key={match.index}>{token.slice(2, -2)}</strong>);
+    } else {
+      nodes.push(<em key={match.index}>{token.slice(1, -1)}</em>);
+    }
+    last = match.index + token.length;
+  }
+  if (last < text.length) nodes.push(text.slice(last));
+  return nodes;
+}
+
+function ContentBlocks({ text }: { text: string }) {
+  const blocks = parseContentBlocks(text);
+  return (
+    <div className="content-text">
+      {blocks.map((block, index) => {
+        if (block.kind === "table") {
+          return (
+            <div className="content-table-wrap" key={index}>
+              <table className="content-table">
+                <thead>
+                  <tr>
+                    {block.header.map((cell, cellIndex) => (
+                      <th key={cellIndex}>{renderInline(cell)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {block.rows.map((row, rowIndex) => (
+                    <tr key={rowIndex}>
+                      {row.map((cell, cellIndex) => (
+                        <td key={cellIndex}>{renderInline(cell)}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div className="table-caption">Table: {block.caption}</div>
+            </div>
+          );
+        }
+        if (block.kind === "subheading") {
+          return <h3 className="content-subheading" key={index}>{renderInline(block.text)}</h3>;
+        }
+        if (block.kind === "bullet" || block.kind === "number") {
+          return (
+            <p className="content-list" key={index}>
+              {block.kind === "bullet" ? "• " : ""}
+              {renderInline(block.text)}
+            </p>
+          );
+        }
+        return <p key={index}>{renderInline(block.text)}</p>;
+      })}
+    </div>
+  );
+}
 
 export default function DocumentViewerPage() {
   const { id } = useParams<{ id: string }>();
@@ -433,7 +590,7 @@ export default function DocumentViewerPage() {
             return (
               <section className="viewer-section" key={key}>
                 <h2>{heading}</h2>
-                <div className="content-text">{text}</div>
+                <ContentBlocks text={text} />
               </section>
             );
           }
@@ -444,7 +601,9 @@ export default function DocumentViewerPage() {
               {isPreviewing ? (
                 <div className="regen-preview">
                   <div className="regen-preview-label">Regenerated content:</div>
-                  <div className="content-text regen-preview-text">{preview[key].text}</div>
+                  <div className="regen-preview-text">
+                    <ContentBlocks text={preview[key].text} />
+                  </div>
                   <div className="regen-preview-actions">
                     <button
                       type="button"
@@ -464,6 +623,14 @@ export default function DocumentViewerPage() {
                 </div>
               ) : (
                 <>
+                  {sectionMeta?.table && (
+                    <div className="edit-hint">
+                      Table format: <code>Table: {sectionMeta.table.caption || heading}</code>,
+                      then <code>| {sectionMeta.table.columns.join(" | ")} |</code>,
+                      <code>|{sectionMeta.table.columns.map(() => "---").join("|")}|</code>,
+                      then one row per item.
+                    </div>
+                  )}
                   <textarea
                     className="section-textarea"
                     value={editedContent[key] ?? ""}

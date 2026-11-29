@@ -18,11 +18,17 @@ export type DocumentCategory =
   | "certificate"
   | "custom";
 
+export interface TableHint {
+  caption: string;
+  columns: string[];
+}
+
 export interface SectionSchemaItem {
   key: string;
   title: string;
   description_for_ai: string;
   required: boolean;
+  table?: TableHint | null;
 }
 
 export interface DocumentType {

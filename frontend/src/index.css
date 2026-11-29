@@ -1152,7 +1152,82 @@ a {
   font-size: 14px;
 }
 
+.content-text p {
+  margin: 0 0 8px;
+}
+
+.content-text p:last-child {
+  margin-bottom: 0;
+}
+
+.content-subheading {
+  margin: 12px 0 6px;
+  font-size: 15px;
+  color: var(--text);
+}
+
+.content-list {
+  padding-left: 14px;
+}
+
+.placeholder {
+  background: #fef08a;
+  color: #713f12;
+  padding: 0 2px;
+  border-radius: 2px;
+}
+
+.content-table-wrap {
+  margin: 10px 0 14px;
+  overflow-x: auto;
+}
+
+.content-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.content-table th,
+.content-table td {
+  border: 1px solid var(--border);
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.content-table th {
+  background: var(--surface-2);
+  font-weight: 600;
+}
+
+.table-caption {
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 6px;
+}
+
+.edit-hint {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.edit-hint code {
+  background: var(--surface-2);
+  border-radius: 4px;
+  padding: 1px 4px;
+  color: var(--text);
+}
+
+.regen-preview-text .content-text {
+  font-size: inherit;
+}
+
 /* Editable sections */
+
 .viewer-section.editable {
   padding: 16px 20px;
   background: var(--surface-2);

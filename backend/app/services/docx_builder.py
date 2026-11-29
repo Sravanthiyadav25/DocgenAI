@@ -1,10 +1,12 @@
 """Category-aware .docx rendering for generated documents."""
 
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK, WD_COLOR_INDEX
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
@@ -18,7 +20,10 @@ from app.services.markdown_blocks import (
     NUMBER,
     PARAGRAPH,
     SUBHEADING,
+    TABLE,
+    TableBlock,
     parse_section,
+    plain_text,
 )
 
 BLACK = RGBColor(0x1F, 0x29, 0x37)
@@ -26,6 +31,11 @@ ACCENT = RGBColor(0x1F, 0x4E, 0x79)
 
 _REFERENCES_KEYS = {"references", "bibliography"}
 _LIST_STYLES = {BULLET: "List Bullet", NUMBER: "List Number"}
+
+
+@dataclass
+class _RenderState:
+    table_number: int = 0
 
 
 def _brand_color(owner: User) -> RGBColor | None:
@@ -76,32 +86,192 @@ def _add_heading(
     return heading
 
 
-def _add_block(doc: Document, block, accent: RGBColor) -> None:
-    if block.kind == SUBHEADING:
-        paragraph = doc.add_heading("", level=2)
-    else:
-        paragraph = doc.add_paragraph(style=_LIST_STYLES.get(block.kind))
-
-    for span in block.spans:
+def _add_spans(
+    paragraph,
+    spans,
+    *,
+    accent: RGBColor | None = None,
+    force_bold: bool = False,
+    size=None,
+) -> None:
+    for span in spans:
         run = paragraph.add_run(span.text)
-        if span.bold:
+        if span.bold or force_bold:
             run.bold = True
         if span.italic:
             run.italic = True
         if span.placeholder:
             run.font.highlight_color = WD_COLOR_INDEX.YELLOW
-        if block.kind == SUBHEADING:
+        if accent is not None:
             run.font.color.rgb = accent
+        if size is not None:
+            run.font.size = size
+
+
+def _add_block(doc: Document, block, accent: RGBColor) -> None:
+    if block.kind == SUBHEADING:
+        paragraph = doc.add_heading("", level=2)
+    else:
+        paragraph = doc.add_paragraph(style=_LIST_STYLES.get(block.kind))
+    _add_spans(
+        paragraph,
+        block.spans,
+        accent=accent if block.kind == SUBHEADING else None,
+    )
+
+
+def _tint(rgb: RGBColor) -> str:
+    return "{:02X}{:02X}{:02X}".format(
+        *[round(channel + (255 - channel) * 0.88) for channel in rgb]
+    )
+
+
+def _child(parent, tag: str):
+    element = parent.find(qn(tag))
+    if element is None:
+        element = OxmlElement(tag)
+        parent.append(element)
+    return element
+
+
+def _set_table_chrome(table, width: int) -> None:
+    properties = table._tbl.tblPr
+    table.autofit = False
+    layout = _child(properties, "w:tblLayout")
+    layout.set(qn("w:type"), "fixed")
+    table_width = _child(properties, "w:tblW")
+    table_width.set(qn("w:w"), str(int(width / 635)))
+    table_width.set(qn("w:type"), "dxa")
+
+    borders = _child(properties, "w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        border = _child(borders, f"w:{edge}")
+        border.set(qn("w:val"), "single")
+        border.set(qn("w:sz"), "6")
+        border.set(qn("w:space"), "0")
+        border.set(qn("w:color"), "B8BFC8")
+
+    margins = _child(properties, "w:tblCellMar")
+    for side, twips in (("top", 80), ("left", 110), ("bottom", 80), ("right", 110)):
+        margin = _child(margins, f"w:{side}")
+        margin.set(qn("w:w"), str(twips))
+        margin.set(qn("w:type"), "dxa")
+
+
+def _set_row_flags(row, repeat: bool = False) -> None:
+    properties = row._tr.get_or_add_trPr()
+    cant_split = _child(properties, "w:cantSplit")
+    cant_split.set(qn("w:val"), "1")
+    if repeat:
+        header = _child(properties, "w:tblHeader")
+        header.set(qn("w:val"), "true")
+
+
+def _shade_cell(cell, fill: str) -> None:
+    shading = _child(cell._tc.get_or_add_tcPr(), "w:shd")
+    shading.set(qn("w:val"), "clear")
+    shading.set(qn("w:color"), "auto")
+    shading.set(qn("w:fill"), fill)
+
+
+def _column_widths(block: TableBlock, available: int) -> list[int]:
+    counts = [len(plain_text(cell)) for cell in block.header]
+    for row in block.rows:
+        for index, cell in enumerate(row):
+            counts[index] = max(counts[index], len(plain_text(cell)))
+    weights = [max(6, count) for count in counts]
+    total = sum(weights)
+    floor = int(available * 0.07)
+    widths = [max(floor, int(available * weight / total)) for weight in weights]
+    excess = sum(widths) - available
+    for index in sorted(range(len(widths)), key=widths.__getitem__, reverse=True):
+        if excess <= 0:
+            break
+        reducible = widths[index] - floor
+        take = min(reducible, excess)
+        widths[index] -= take
+        excess -= take
+    widths[-1] += available - sum(widths)
+    return widths
+
+
+def _add_seq_field(paragraph, number: int) -> None:
+    run = paragraph.add_run()
+    begin = OxmlElement("w:fldChar")
+    begin.set(qn("w:fldCharType"), "begin")
+    instruction = OxmlElement("w:instrText")
+    instruction.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    instruction.text = r" SEQ Table \* ARABIC "
+    separate = OxmlElement("w:fldChar")
+    separate.set(qn("w:fldCharType"), "separate")
+    result = OxmlElement("w:t")
+    result.text = str(number)
+    end = OxmlElement("w:fldChar")
+    end.set(qn("w:fldCharType"), "end")
+    for element in (begin, instruction, separate, result, end):
+        run._r.append(element)
+
+
+def _add_table_caption(doc: Document, block: TableBlock, number: int) -> None:
+    try:
+        paragraph = doc.add_paragraph(style="Caption")
+    except KeyError:
+        paragraph = doc.add_paragraph()
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    paragraph.add_run("Table ")
+    _add_seq_field(paragraph, number)
+    if plain_text(block.caption).strip():
+        paragraph.add_run(": ")
+        _add_spans(paragraph, block.caption)
+    for run in paragraph.runs:
+        run.font.size = Pt(10)
+        run.font.color.rgb = BLACK
+
+
+def _add_table(doc: Document, block: TableBlock, accent: RGBColor, state: _RenderState) -> None:
+    state.table_number += 1
+    section = doc.sections[-1]
+    available = section.page_width - section.left_margin - section.right_margin
+    widths = _column_widths(block, available)
+
+    table = doc.add_table(rows=1 + len(block.rows), cols=block.columns)
+    _set_table_chrome(table, available)
+    for column, width in zip(table.columns, widths):
+        column.width = width
+
+    fill = _tint(accent)
+    header_row = table.rows[0]
+    _set_row_flags(header_row, repeat=True)
+    for cell, spans, width in zip(header_row.cells, block.header, widths):
+        cell.width = width
+        _shade_cell(cell, fill)
+        paragraph = cell.paragraphs[0]
+        paragraph.paragraph_format.space_after = Pt(0)
+        _add_spans(paragraph, spans, force_bold=True, size=Pt(10.5))
+
+    for row, values in zip(table.rows[1:], block.rows):
+        _set_row_flags(row)
+        for cell, spans, width in zip(row.cells, values, widths):
+            cell.width = width
+            paragraph = cell.paragraphs[0]
+            paragraph.paragraph_format.space_after = Pt(0)
+            _add_spans(paragraph, spans, size=Pt(10.5))
+
+    _add_table_caption(doc, block, state.table_number)
 
 
 def _add_markdown_text(
     doc: Document,
     text: str,
     accent: RGBColor,
+    state: _RenderState,
     default_kind: str = PARAGRAPH,
 ) -> None:
     for block in parse_section(text, default_kind=default_kind):
-        _add_block(doc, block, accent)
+        if block.kind == TABLE:
+            _add_table(doc, block, accent, state)
+        else:
+            _add_block(doc, block, accent)
 
 
 def _content_of(document: DocumentModel) -> dict:
@@ -114,7 +284,11 @@ def _content_of(document: DocumentModel) -> dict:
 
 
 def _render_academic(
-    doc: Document, document: DocumentModel, document_type: DocumentType, owner: User
+    doc: Document,
+    document: DocumentModel,
+    document_type: DocumentType,
+    owner: User,
+    state: _RenderState,
 ) -> None:
     content = _content_of(document)
     accent = _accent(owner)
@@ -155,15 +329,19 @@ def _render_academic(
             continue
         if key in _REFERENCES_KEYS:
             _add_heading(doc, section["title"], level=1, color=accent)
-            _add_markdown_text(doc, text, accent, default_kind=BULLET)
+            _add_markdown_text(doc, text, accent, state, default_kind=BULLET)
             continue
         number += 1
         _add_heading(doc, f"{number}. {section['title']}", level=1, color=accent)
-        _add_markdown_text(doc, text, accent)
+        _add_markdown_text(doc, text, accent, state)
 
 
 def _render_institutional(
-    doc: Document, document: DocumentModel, document_type: DocumentType, owner: User
+    doc: Document,
+    document: DocumentModel,
+    document_type: DocumentType,
+    owner: User,
+    state: _RenderState,
 ) -> None:
     content = _content_of(document)
     accent = _accent(owner)
@@ -197,11 +375,15 @@ def _render_institutional(
         if not text.strip():
             continue
         _add_heading(doc, section["title"], level=1, color=accent)
-        _add_markdown_text(doc, text, accent)
+        _add_markdown_text(doc, text, accent, state)
 
 
 def _render_professional(
-    doc: Document, document: DocumentModel, document_type: DocumentType, owner: User
+    doc: Document,
+    document: DocumentModel,
+    document_type: DocumentType,
+    owner: User,
+    state: _RenderState,
 ) -> None:
     content = _content_of(document)
     accent = _accent(owner)
@@ -220,7 +402,7 @@ def _render_professional(
         if not text.strip():
             continue
         _add_heading(doc, section["title"], level=1, color=accent)
-        _add_markdown_text(doc, text, accent)
+        _add_markdown_text(doc, text, accent, state)
 
 
 def _set_page_border(section, color: str = "1F4E79") -> None:
@@ -241,7 +423,11 @@ def _set_page_border(section, color: str = "1F4E79") -> None:
 
 
 def _render_certificate(
-    doc: Document, document: DocumentModel, document_type: DocumentType, owner: User
+    doc: Document,
+    document: DocumentModel,
+    document_type: DocumentType,
+    owner: User,
+    state: _RenderState,
 ) -> None:
     content = _content_of(document)
     accent = _accent(owner)
@@ -324,7 +510,7 @@ def build_document_docx(document: DocumentModel, document_type: DocumentType, ow
     doc.core_properties.subject = document_type.name
 
     renderer = _RENDERERS.get(document_type.category, _render_professional)
-    renderer(doc, document, document_type, owner)
+    renderer(doc, document, document_type, owner, _RenderState())
 
     doc.save(str(target))
     return target

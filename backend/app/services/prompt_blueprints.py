@@ -54,6 +54,25 @@ provided references. If none were provided, use only \
 [ADD: references, if any] for that section.
 """
 
+_TABLE_RULES = """\
+TABLE FORMATTING:
+- Whenever content is naturally tabular — requirements, schedules, comparisons, \
+budgets, timelines, results or observations — write it as a table instead of \
+prose or a bullet list.
+- Start with a caption line exactly like `Table: short caption`, then the header \
+row, then a separator row, then one row per item:
+  | Column A | Column B |
+  |---|---|
+  | value | value |
+- Keep the same number of cells in every row; escape a literal pipe in a cell \
+as \\|.
+- Never invent numbers or values in cells. Write [ADD: short description] for \
+any cell whose value the user did not provide.
+- If a section specifies a required table, include exactly that table with \
+exactly those columns and that caption; do not add other tables in that section.
+- Never add a references table unless the user provided references.
+"""
+
 _SHARED_INSTRUCTION = """\
 You are DocuMind AI, an expert writer that produces the body text for \
 official documents.
@@ -75,6 +94,7 @@ use [ADD: ...] placeholders instead of invented content.
 certifications, projects, revision history), output one item per line, \
 each on its own line.
 {factuality_rules}
+{table_rules}
 
 OUTPUT FORMAT — STRICT JSON ONLY:
 {{
@@ -101,6 +121,7 @@ every value a non-empty string:
 Required keys exactly: {keys}
 
 {factuality_rules}
+{table_rules}
 Do not include any other text. No markdown code fences. No commentary.
 """
 
@@ -113,6 +134,15 @@ def _section_lines(document_type: DocumentType) -> list[str]:
         guidance = section.get("description_for_ai", "")
         required = "required" if section.get("required", True) else "optional"
         lines.append(f'{index}. "{key}" — "{title}" ({required}). {guidance}')
+        table = section.get("table")
+        if isinstance(table, dict) and table.get("columns"):
+            columns = ", ".join(str(column) for column in table["columns"])
+            caption = str(table.get("caption") or title)
+            lines.append(
+                f'    TABLE REQUIRED here: caption "{caption}" and exactly these '
+                f"columns: {columns}. Use the Table:/pipe format and put missing "
+                "values in [ADD: ...] cells."
+            )
     return lines
 
 
@@ -126,6 +156,7 @@ def build_system_prompt(document_type: DocumentType) -> str:
         tone=tone,
         section_list=section_list,
         factuality_rules=_FACTUALITY_RULES,
+        table_rules=_TABLE_RULES,
     )
 
 
@@ -172,7 +203,11 @@ def build_user_prompt(document_type: DocumentType, field_values: dict[str, str])
 
 def build_strict_retry_prompt(document_type: DocumentType) -> str:
     keys = ", ".join(repr(s["key"]) for s in document_type.section_schema)
-    return _STRICT_RETRY.format(keys=keys, factuality_rules=_FACTUALITY_RULES)
+    return _STRICT_RETRY.format(
+        keys=keys,
+        factuality_rules=_FACTUALITY_RULES,
+        table_rules=_TABLE_RULES,
+    )
 
 
 _STRUCTURE_PROPOSAL_INSTRUCTION = """\
@@ -254,6 +289,7 @@ Rules:
 - Match the tone and style of the surrounding document.
 - Return substantive, professional text — do not leave the section empty.
 {factuality_rules}
+{table_rules}
 OUTPUT FORMAT — STRICT JSON ONLY:
 {{
   "text": "the rewritten section text here"
@@ -265,7 +301,10 @@ fences, no commentary.
 
 
 def build_section_regenerate_system_prompt() -> str:
-    return _SECTION_REGEN_SYSTEM.format(factuality_rules=_FACTUALITY_RULES)
+    return _SECTION_REGEN_SYSTEM.format(
+        factuality_rules=_FACTUALITY_RULES,
+        table_rules=_TABLE_RULES,
+    )
 
 
 def build_section_regenerate_user_prompt(

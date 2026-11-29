@@ -36,28 +36,53 @@ async def ensure_admin(db: AsyncSession) -> None:
 
 
 async def ensure_document_types(db: AsyncSession) -> None:
-    existing_names = set(
-        (await db.scalars(select(DocumentType.name).where(DocumentType.is_system_default.is_(True)))).all()
-    )
-    added = 0
-    for item in DOCUMENT_TYPES:
-        if item["name"] in existing_names:
-            continue
-        db.add(
-            DocumentType(
-                name=item["name"],
-                description=item["description"],
-                category=DocumentCategory(item["category"]),
-                section_schema=item["sections"],
-                is_system_default=True,
+    existing = {
+        document_type.name: document_type
+        for document_type in (
+            await db.scalars(
+                select(DocumentType).where(
+                    DocumentType.is_system_default.is_(True),
+                    DocumentType.created_by.is_(None),
+                )
             )
-        )
-        added += 1
-    if added:
+        ).all()
+    }
+    added = 0
+    updated = 0
+    for item in DOCUMENT_TYPES:
+        category = DocumentCategory(item["category"])
+        document_type = existing.get(item["name"])
+        if document_type is None:
+            db.add(
+                DocumentType(
+                    name=item["name"],
+                    description=item["description"],
+                    category=category,
+                    section_schema=item["sections"],
+                    is_system_default=True,
+                )
+            )
+            added += 1
+            continue
+        changed = False
+        if document_type.description != item["description"]:
+            document_type.description = item["description"]
+            changed = True
+        if DocumentCategory(document_type.category) != category:
+            document_type.category = category
+            changed = True
+        if document_type.section_schema != item["sections"]:
+            document_type.section_schema = item["sections"]
+            changed = True
+        if changed:
+            updated += 1
+    if added or updated:
         await db.flush()
-        print(f"Seeded {added} document type(s).")
+        print(
+            f"Seeded {added} document type(s); updated {updated} existing system type(s)."
+        )
     else:
-        print("All document types already present.")
+        print("All document types are up to date.")
 
 
 async def seed() -> None:

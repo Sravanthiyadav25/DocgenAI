@@ -5,7 +5,7 @@ from functools import partial
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from reportlab.lib.colors import HexColor
+from reportlab.lib.colors import Color, HexColor
 from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -17,6 +17,8 @@ from reportlab.platypus import (
     Paragraph,
     SimpleDocTemplate,
     Spacer,
+    Table,
+    TableStyle,
 )
 
 from app.core.config import settings
@@ -29,7 +31,10 @@ from app.services.markdown_blocks import (
     NUMBER,
     PARAGRAPH,
     SUBHEADING,
+    TABLE,
+    TableBlock,
     parse_section,
+    plain_text,
 )
 
 _REFERENCES_KEYS = {"references", "bibliography"}
@@ -178,6 +183,33 @@ def _styles(accent: HexColor) -> dict[str, ParagraphStyle]:
             spaceBefore=8,
             spaceAfter=4,
         ),
+        "table_cell": ParagraphStyle(
+            "TableCell",
+            parent=body,
+            fontName="Helvetica",
+            fontSize=10,
+            leading=13,
+            spaceAfter=0,
+        ),
+        "table_header": ParagraphStyle(
+            "TableHeader",
+            parent=body,
+            fontName="Helvetica-Bold",
+            fontSize=10,
+            leading=13,
+            spaceAfter=0,
+        ),
+        "table_caption": ParagraphStyle(
+            "TableCaption",
+            parent=body,
+            fontName="Helvetica",
+            fontSize=10,
+            leading=13,
+            alignment=TA_CENTER,
+            textColor=HexColor("#4B5563"),
+            spaceBefore=4,
+            spaceAfter=8,
+        ),
         "centered_12": ParagraphStyle(
             "Centered12",
             parent=body,
@@ -232,9 +264,9 @@ def _styles(accent: HexColor) -> dict[str, ParagraphStyle]:
     }
 
 
-def _spans_markup(block) -> str:
+def _spans_markup(spans) -> str:
     chunks: list[str] = []
-    for span in block.spans:
+    for span in spans:
         markup = escape(span.text)
         if span.placeholder:
             markup = f'<font backColor="#FFFF00">{markup}</font>'
@@ -246,15 +278,90 @@ def _spans_markup(block) -> str:
     return "".join(chunks)
 
 
+def _tint(color: HexColor) -> Color:
+    return Color(*[channel + (1.0 - channel) * 0.88 for channel in (color.red, color.green, color.blue)])
+
+
+def _column_widths(block: TableBlock, available: float) -> list[float]:
+    counts = [len(plain_text(cell)) for cell in block.header]
+    for row in block.rows:
+        for index, cell in enumerate(row):
+            counts[index] = max(counts[index], len(plain_text(cell)))
+    weights = [max(6, count) for count in counts]
+    total = sum(weights)
+    floor = available * 0.07
+    widths = [max(floor, available * weight / total) for weight in weights]
+    excess = sum(widths) - available
+    for index in sorted(range(len(widths)), key=widths.__getitem__, reverse=True):
+        if excess <= 0:
+            break
+        reducible = widths[index] - floor
+        take = min(reducible, excess)
+        widths[index] -= take
+        excess -= take
+    widths[-1] += available - sum(widths)
+    return widths
+
+
+def _table_flowables(
+    block: TableBlock,
+    styles: dict[str, ParagraphStyle],
+    available_width: float,
+    accent: HexColor,
+    table_counter: list[int],
+) -> list:
+    table_counter[0] += 1
+    widths = _column_widths(block, available_width)
+    header = [
+        Paragraph(_spans_markup(cells), styles["table_header"])
+        for cells in block.header
+    ]
+    data = [header]
+    data.extend(
+        [Paragraph(_spans_markup(cells), styles["table_cell"]) for cells in row]
+        for row in block.rows
+    )
+    table = Table(data, colWidths=widths, repeatRows=1, hAlign="LEFT")
+    table.setStyle(
+        TableStyle(
+            [
+                ("GRID", (0, 0), (-1, -1), 0.5, HexColor("#B8BFC8")),
+                ("BACKGROUND", (0, 0), (-1, 0), _tint(accent)),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ]
+        )
+    )
+    caption = Paragraph(
+        f"<b>Table {table_counter[0]}: {_spans_markup(block.caption)}</b>",
+        styles["table_caption"],
+    )
+    return [table, caption, Spacer(1, 6)]
+
+
 def _section_flowables(
     text: str,
     styles: dict[str, ParagraphStyle],
+    *,
+    available_width: float,
+    accent: HexColor,
+    table_counter: list[int],
     default_kind: str = PARAGRAPH,
-) -> list[Paragraph]:
-    flowables: list[Paragraph] = []
+) -> list:
+    flowables: list = []
     for block in parse_section(text, default_kind=default_kind):
+        if block.kind == TABLE:
+            flowables.extend(
+                _table_flowables(block, styles, available_width, accent, table_counter)
+            )
+            continue
         if block.kind == SUBHEADING:
-            flowables.append(Paragraph(_spans_markup(block), styles["subheading"]))
+            flowables.append(
+                Paragraph(_spans_markup(block.spans), styles["subheading"])
+            )
             continue
         if block.kind == BULLET:
             style = styles["bullet"]
@@ -265,7 +372,9 @@ def _section_flowables(
         else:
             style = styles["body"]
             bullet_text = None
-        flowables.append(Paragraph(_spans_markup(block), style, bulletText=bullet_text))
+        flowables.append(
+            Paragraph(_spans_markup(block.spans), style, bulletText=bullet_text)
+        )
     return flowables
 
 
@@ -325,6 +434,9 @@ def _academic_story(
     document_type: DocumentType,
     owner: User,
     styles: dict[str, ParagraphStyle],
+    available_width: float,
+    accent: HexColor,
+    table_counter: list[int],
 ) -> list:
     content = _content_of(document)
     story: list = [Spacer(1, 1.1 * inch)]
@@ -348,7 +460,16 @@ def _academic_story(
             continue
         if key in _REFERENCES_KEYS:
             story.append(Paragraph(escape(section["title"]), styles["heading"]))
-            story.extend(_section_flowables(text, styles, default_kind=BULLET))
+            story.extend(
+                _section_flowables(
+                    text,
+                    styles,
+                    available_width=available_width,
+                    accent=accent,
+                    table_counter=table_counter,
+                    default_kind=BULLET,
+                )
+            )
             continue
         number += 1
         story.append(
@@ -357,7 +478,15 @@ def _academic_story(
                 styles["heading"],
             )
         )
-        story.extend(_section_flowables(text, styles))
+        story.extend(
+            _section_flowables(
+                text,
+                styles,
+                available_width=available_width,
+                accent=accent,
+                table_counter=table_counter,
+            )
+        )
     return story
 
 
@@ -365,6 +494,9 @@ def _institutional_story(
     document: DocumentModel,
     document_type: DocumentType,
     styles: dict[str, ParagraphStyle],
+    available_width: float,
+    accent: HexColor,
+    table_counter: list[int],
 ) -> list:
     content = _content_of(document)
     story: list = [
@@ -378,7 +510,15 @@ def _institutional_story(
         if not text.strip():
             continue
         story.append(Paragraph(escape(section["title"]), styles["heading"]))
-        story.extend(_section_flowables(text, styles))
+        story.extend(
+            _section_flowables(
+                text,
+                styles,
+                available_width=available_width,
+                accent=accent,
+                table_counter=table_counter,
+            )
+        )
     return story
 
 
@@ -386,6 +526,9 @@ def _professional_story(
     document: DocumentModel,
     document_type: DocumentType,
     styles: dict[str, ParagraphStyle],
+    available_width: float,
+    accent: HexColor,
+    table_counter: list[int],
 ) -> list:
     content = _content_of(document)
     story: list = [Paragraph(escape(document.title), styles["title_medium"])]
@@ -396,7 +539,15 @@ def _professional_story(
         if not text.strip():
             continue
         story.append(Paragraph(escape(section["title"]), styles["heading"]))
-        story.extend(_section_flowables(text, styles))
+        story.extend(
+            _section_flowables(
+                text,
+                styles,
+                available_width=available_width,
+                accent=accent,
+                table_counter=table_counter,
+            )
+        )
     return story
 
 
@@ -488,12 +639,18 @@ def build_document_pdf(
         page_kwargs["topMargin"] = 0.9 * inch
 
     template = SimpleDocTemplate(str(temp), **page_kwargs)
+    table_counter = [0]
+    table_kwargs = {
+        "available_width": template.width,
+        "accent": brand,
+        "table_counter": table_counter,
+    }
 
     if category == DocumentCategory.academic:
-        story = _academic_story(document, document_type, owner, styles)
+        story = _academic_story(document, document_type, owner, styles, **table_kwargs)
         on_first = on_later = None
     elif category == DocumentCategory.institutional:
-        story = _institutional_story(document, document_type, styles)
+        story = _institutional_story(document, document_type, styles, **table_kwargs)
         if has_institutional_branding:
             on_first = on_later = partial(
                 _institutional_header, owner=owner, brand=brand
@@ -504,7 +661,7 @@ def build_document_pdf(
         story = _certificate_story(document, owner, styles)
         on_first = on_later = partial(_certificate_border, brand=brand)
     else:
-        story = _professional_story(document, document_type, styles)
+        story = _professional_story(document, document_type, styles, **table_kwargs)
         on_first = on_later = None
 
     build_kwargs = {}
