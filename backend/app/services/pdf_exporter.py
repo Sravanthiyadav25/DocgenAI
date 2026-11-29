@@ -24,6 +24,13 @@ from app.models.document import Document as DocumentModel
 from app.models.document_type import DocumentCategory, DocumentType
 from app.models.user import User
 from app.services.branding import parse_hex_color, resolve_logo_path
+from app.services.markdown_blocks import (
+    BULLET,
+    NUMBER,
+    PARAGRAPH,
+    SUBHEADING,
+    parse_section,
+)
 
 _REFERENCES_KEYS = {"references", "bibliography"}
 _DEFAULT_ACCENT = HexColor("#1F4E79")
@@ -161,6 +168,16 @@ def _styles(accent: HexColor) -> dict[str, ParagraphStyle]:
             spaceBefore=12,
             spaceAfter=6,
         ),
+        "subheading": ParagraphStyle(
+            "Subheading",
+            parent=body,
+            fontName="Helvetica-Bold",
+            fontSize=12,
+            leading=16,
+            textColor=accent,
+            spaceBefore=8,
+            spaceAfter=4,
+        ),
         "centered_12": ParagraphStyle(
             "Centered12",
             parent=body,
@@ -215,21 +232,40 @@ def _styles(accent: HexColor) -> dict[str, ParagraphStyle]:
     }
 
 
-def _body_flowables(text: str, style: ParagraphStyle) -> list[Paragraph]:
-    flowables: list[Paragraph] = []
-    for line in (text or "").splitlines():
-        line = line.strip()
-        if line:
-            flowables.append(Paragraph(escape(line), style))
-    return flowables
+def _spans_markup(block) -> str:
+    chunks: list[str] = []
+    for span in block.spans:
+        markup = escape(span.text)
+        if span.placeholder:
+            markup = f'<font backColor="#FFFF00">{markup}</font>'
+        if span.bold:
+            markup = f"<b>{markup}</b>"
+        if span.italic:
+            markup = f"<i>{markup}</i>"
+        chunks.append(markup)
+    return "".join(chunks)
 
 
-def _bullet_flowables(text: str, style: ParagraphStyle) -> list[Paragraph]:
+def _section_flowables(
+    text: str,
+    styles: dict[str, ParagraphStyle],
+    default_kind: str = PARAGRAPH,
+) -> list[Paragraph]:
     flowables: list[Paragraph] = []
-    for line in (text or "").splitlines():
-        line = line.lstrip("-*• \t").strip()
-        if line:
-            flowables.append(Paragraph(escape(line), style, bulletText="•"))
+    for block in parse_section(text, default_kind=default_kind):
+        if block.kind == SUBHEADING:
+            flowables.append(Paragraph(_spans_markup(block), styles["subheading"]))
+            continue
+        if block.kind == BULLET:
+            style = styles["bullet"]
+            bullet_text = "•"
+        elif block.kind == NUMBER:
+            style = styles["bullet"]
+            bullet_text = block.marker
+        else:
+            style = styles["body"]
+            bullet_text = None
+        flowables.append(Paragraph(_spans_markup(block), style, bulletText=bullet_text))
     return flowables
 
 
@@ -312,7 +348,7 @@ def _academic_story(
             continue
         if key in _REFERENCES_KEYS:
             story.append(Paragraph(escape(section["title"]), styles["heading"]))
-            story.extend(_bullet_flowables(text, styles["bullet"]))
+            story.extend(_section_flowables(text, styles, default_kind=BULLET))
             continue
         number += 1
         story.append(
@@ -321,7 +357,7 @@ def _academic_story(
                 styles["heading"],
             )
         )
-        story.extend(_body_flowables(text, styles["body"]))
+        story.extend(_section_flowables(text, styles))
     return story
 
 
@@ -342,7 +378,7 @@ def _institutional_story(
         if not text.strip():
             continue
         story.append(Paragraph(escape(section["title"]), styles["heading"]))
-        story.extend(_body_flowables(text, styles["body"]))
+        story.extend(_section_flowables(text, styles))
     return story
 
 
@@ -360,7 +396,7 @@ def _professional_story(
         if not text.strip():
             continue
         story.append(Paragraph(escape(section["title"]), styles["heading"]))
-        story.extend(_body_flowables(text, styles["body"]))
+        story.extend(_section_flowables(text, styles))
     return story
 
 

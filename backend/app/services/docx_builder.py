@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 
 from docx import Document
-from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK, WD_COLOR_INDEX
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
@@ -13,11 +13,19 @@ from app.models.document import Document as DocumentModel
 from app.models.document_type import DocumentCategory, DocumentType
 from app.models.user import User
 from app.services.branding import parse_hex_color, resolve_logo_path
+from app.services.markdown_blocks import (
+    BULLET,
+    NUMBER,
+    PARAGRAPH,
+    SUBHEADING,
+    parse_section,
+)
 
 BLACK = RGBColor(0x1F, 0x29, 0x37)
 ACCENT = RGBColor(0x1F, 0x4E, 0x79)
 
 _REFERENCES_KEYS = {"references", "bibliography"}
+_LIST_STYLES = {BULLET: "List Bullet", NUMBER: "List Number"}
 
 
 def _brand_color(owner: User) -> RGBColor | None:
@@ -68,19 +76,32 @@ def _add_heading(
     return heading
 
 
-def _add_body_text(doc: Document, text: str) -> None:
-    for line in (text or "").splitlines():
-        line = line.strip()
-        if line:
-            doc.add_paragraph(line)
+def _add_block(doc: Document, block, accent: RGBColor) -> None:
+    if block.kind == SUBHEADING:
+        paragraph = doc.add_heading("", level=2)
+    else:
+        paragraph = doc.add_paragraph(style=_LIST_STYLES.get(block.kind))
+
+    for span in block.spans:
+        run = paragraph.add_run(span.text)
+        if span.bold:
+            run.bold = True
+        if span.italic:
+            run.italic = True
+        if span.placeholder:
+            run.font.highlight_color = WD_COLOR_INDEX.YELLOW
+        if block.kind == SUBHEADING:
+            run.font.color.rgb = accent
 
 
-def _add_list(doc: Document, text: str, bullet: bool = True) -> None:
-    style = "List Bullet" if bullet else "List Number"
-    for line in (text or "").splitlines():
-        line = line.lstrip("-*• \t").strip()
-        if line:
-            doc.add_paragraph(line, style=style)
+def _add_markdown_text(
+    doc: Document,
+    text: str,
+    accent: RGBColor,
+    default_kind: str = PARAGRAPH,
+) -> None:
+    for block in parse_section(text, default_kind=default_kind):
+        _add_block(doc, block, accent)
 
 
 def _content_of(document: DocumentModel) -> dict:
@@ -134,11 +155,11 @@ def _render_academic(
             continue
         if key in _REFERENCES_KEYS:
             _add_heading(doc, section["title"], level=1, color=accent)
-            _add_list(doc, text)
+            _add_markdown_text(doc, text, accent, default_kind=BULLET)
             continue
         number += 1
         _add_heading(doc, f"{number}. {section['title']}", level=1, color=accent)
-        _add_body_text(doc, text)
+        _add_markdown_text(doc, text, accent)
 
 
 def _render_institutional(
@@ -176,7 +197,7 @@ def _render_institutional(
         if not text.strip():
             continue
         _add_heading(doc, section["title"], level=1, color=accent)
-        _add_body_text(doc, text)
+        _add_markdown_text(doc, text, accent)
 
 
 def _render_professional(
@@ -199,7 +220,7 @@ def _render_professional(
         if not text.strip():
             continue
         _add_heading(doc, section["title"], level=1, color=accent)
-        _add_body_text(doc, text)
+        _add_markdown_text(doc, text, accent)
 
 
 def _set_page_border(section, color: str = "1F4E79") -> None:

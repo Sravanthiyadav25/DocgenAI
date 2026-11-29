@@ -27,6 +27,33 @@ CATEGORY_TONES: dict[DocumentCategory, str] = {
     ),
 }
 
+_FACTUALITY_RULES = """\
+GROUNDING RULES — HIGHEST PRIORITY, APPLY TO EVERY RESPONSE:
+- The ONLY factual source is the user-provided values in the user message. \
+Section titles, section descriptions, the document type's purpose and your \
+own general knowledge are structure or style guidance, never facts to use.
+- Never invent names, people, institutions, organisations, numbers, \
+statistics, dates, version numbers, user studies, user feedback, tests, \
+measurements, technologies, tools, products, endpoints, file locations, \
+references or citations.
+- Do not add examples or speculation such as "e.g., PostgreSQL", "such as ..." \
+or plausible-sounding alternatives. If the exact detail was not supplied, \
+do not name it.
+- Do not add process steps, phases or activities (testing, validation, \
+analysis, design stages) that the user did not describe.
+- Use only details the user actually provided. Rephrase or organise those \
+details, but never add new facts, results, achievements, limitations, \
+motivations, scope claims or outcomes.
+- If a needed detail is missing, write [ADD: short description of the detail \
+needed] exactly where it belongs. Never replace a missing detail with a guess \
+or with a vague general statement.
+- If results, outcomes or measurements were not provided, write \
+[ADD: observed results] rather than claiming success or failure.
+- Never produce a references list, bibliography or citations unless the user \
+provided references. If none were provided, use only \
+[ADD: references, if any] for that section.
+"""
+
 _SHARED_INSTRUCTION = """\
 You are DocuMind AI, an expert writer that produces the body text for \
 official documents.
@@ -42,12 +69,12 @@ THE DOCUMENT MUST CONTAIN EXACTLY THESE SECTIONS, in this order:
 Section writing rules:
 - Every section key listed above must appear in your output.
 - Write substantive, professional text for every required section. Never \
-leave a section empty.
+leave a section empty; when a section needs facts that were not supplied, \
+use [ADD: ...] placeholders instead of invented content.
 - For list-style sections (references, action items, objectives, apparatus, \
 certifications, projects, revision history), output one item per line, \
 each on its own line.
-- Do not invent facts beyond what the user's context supports. When the \
-user's context is thin, keep statements general but still complete.
+{factuality_rules}
 
 OUTPUT FORMAT — STRICT JSON ONLY:
 {{
@@ -73,6 +100,7 @@ every value a non-empty string:
 }}
 Required keys exactly: {keys}
 
+{factuality_rules}
 Do not include any other text. No markdown code fences. No commentary.
 """
 
@@ -97,6 +125,7 @@ def build_system_prompt(document_type: DocumentType) -> str:
         purpose=document_type.description or "No purpose supplied.",
         tone=tone,
         section_list=section_list,
+        factuality_rules=_FACTUALITY_RULES,
     )
 
 
@@ -114,12 +143,16 @@ def build_user_prompt(document_type: DocumentType, field_values: dict[str, str])
             context_lines.append(f'- {key}: {value}')
 
     parts = [
-        "CONTEXT ABOUT THE DOCUMENT (use this to ground the content you write):"
+        "CONTEXT ABOUT THE DOCUMENT (the ONLY source of facts for this document; "
+        "everything else is structure or style guidance):"
     ]
     if context_lines:
         parts.append("\n".join(context_lines))
     else:
-        parts.append("(none provided — write in general terms appropriate to the document type)")
+        parts.append(
+            "(none provided — use [ADD: short description] placeholders for "
+            "any detail that would be needed)"
+        )
 
     if guidance_lines:
         parts.append("")
@@ -130,13 +163,16 @@ def build_user_prompt(document_type: DocumentType, field_values: dict[str, str])
         parts.append("\n".join(guidance_lines))
 
     parts.append("")
-    parts.append("Write the document now and return ONLY the strict JSON object.")
+    parts.append(
+        "Write the document now, using ONLY the details above and [ADD: ...] "
+        "placeholders for anything missing. Return ONLY the strict JSON object."
+    )
     return "\n".join(parts)
 
 
 def build_strict_retry_prompt(document_type: DocumentType) -> str:
     keys = ", ".join(repr(s["key"]) for s in document_type.section_schema)
-    return _STRICT_RETRY.format(keys=keys)
+    return _STRICT_RETRY.format(keys=keys, factuality_rules=_FACTUALITY_RULES)
 
 
 _STRUCTURE_PROPOSAL_INSTRUCTION = """\
@@ -150,7 +186,7 @@ Rules:
 - "title": a human-readable section heading.
 - "description_for_ai": one or two sentences telling the content writer exactly \
 what to write in that section.
-
+{factuality_rules}
 OUTPUT FORMAT — STRICT JSON ONLY:
 {{
   "sections": [
@@ -172,6 +208,7 @@ a non-empty snake_case "key", a non-empty "title" and a non-empty \
     {{"key": "...", "title": "...", "description_for_ai": "..."}}
   ]
 }}
+{factuality_rules}
 Do not include any other text. No markdown code fences. No commentary.
 """
 
@@ -183,7 +220,9 @@ def normalize_section_key(key: str) -> str:
 
 
 def build_structure_proposal_system_prompt() -> str:
-    return _STRUCTURE_PROPOSAL_INSTRUCTION
+    return _STRUCTURE_PROPOSAL_INSTRUCTION.format(
+        factuality_rules=_FACTUALITY_RULES
+    )
 
 
 def build_structure_proposal_user_prompt(title: str, description: str) -> str:
@@ -191,12 +230,15 @@ def build_structure_proposal_user_prompt(title: str, description: str) -> str:
         "The user wants to create the following document:\n\n"
         f"Title: {title}\n"
         f"Description: {description}\n\n"
+        "Use only the title and description above; do not invent details. "
         "Propose the section structure now and return ONLY the strict JSON object."
     )
 
 
 def build_structure_proposal_strict_retry_prompt() -> str:
-    return _STRUCTURE_PROPOSAL_STRICT_RETRY
+    return _STRUCTURE_PROPOSAL_STRICT_RETRY.format(
+        factuality_rules=_FACTUALITY_RULES
+    )
 
 
 _SECTION_REGEN_SYSTEM = """\
@@ -211,7 +253,7 @@ Rules:
 - Preserve the core meaning and facts unless the instruction says otherwise.
 - Match the tone and style of the surrounding document.
 - Return substantive, professional text — do not leave the section empty.
-
+{factuality_rules}
 OUTPUT FORMAT — STRICT JSON ONLY:
 {{
   "text": "the rewritten section text here"
@@ -223,7 +265,7 @@ fences, no commentary.
 
 
 def build_section_regenerate_system_prompt() -> str:
-    return _SECTION_REGEN_SYSTEM
+    return _SECTION_REGEN_SYSTEM.format(factuality_rules=_FACTUALITY_RULES)
 
 
 def build_section_regenerate_user_prompt(
@@ -242,7 +284,9 @@ def build_section_regenerate_user_prompt(
         f"{other_sections_block}\n\n"
         f"CURRENT SECTION TEXT:\n{current_text}\n\n"
         f"USER INSTRUCTION: {instruction}\n\n"
-        "Rewrite the section now and return ONLY the strict JSON object."
+        "Rewrite using only the facts in the current text and the instruction; "
+        "write [ADD: short description] for any missing detail. Return ONLY "
+        "the strict JSON object."
     )
 
 
