@@ -1,9 +1,17 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, apiErrorMessage } from "../api/client";
 import { listApprovals, submitDocument } from "../api/documents";
+import { fetchImageBlob } from "../api/images";
 import CommentsPanel from "../components/CommentsPanel";
 import { useToast } from "../components/Toast";
+import PhotosPanel from "../components/PhotosPanel";
 import { AlertCircle, Check, Clock } from "../components/icons";
 import { ConfirmDialog } from "../components/ui/Controls";
 import { EmptyState, LoadingRow } from "../components/ui/Primitives";
@@ -13,6 +21,8 @@ import type {
   Approval,
   ApprovalAction,
   DocumentDetailOut,
+  ImageOut,
+  ImageSelection,
   SectionRegenerateResponse,
   SectionSchemaItem,
 } from "../types";
@@ -40,9 +50,13 @@ const APPROVAL_ICONS: Record<ApprovalAction, typeof Clock> = {
   rejected: AlertCircle,
 };
 
+const IMAGE_MARKER_GLOBAL = /\{\{\s*image:\s*([^}\s]+)\s*\}\}/g;
+const IMAGE_ROW_SIZE = 3;
+
 type ContentBlock =
   | { kind: "paragraph" | "bullet" | "number" | "subheading"; text: string }
-  | { kind: "table"; caption: string; header: string[]; rows: string[][] };
+  | { kind: "table"; caption: string; header: string[]; rows: string[][] }
+  | { kind: "images"; ids: string[] };
 
 function splitTableRow(line: string): string[] {
   let row = line.trim();
@@ -74,12 +88,51 @@ function isTableCaption(line: string): boolean {
   return /^Table:\s*\S/i.test(line.trim());
 }
 
+function extractImageMarkers(line: string): { ids: string[]; text: string } {
+  const ids: string[] = [];
+  const text = line.replace(IMAGE_MARKER_GLOBAL, (_, id: string) => {
+    ids.push(id);
+    return " ";
+  });
+  return { ids, text };
+}
+
+function pushImageBlocks(ids: string[], blocks: ContentBlock[]): void {
+  for (let index = 0; index < ids.length; index += IMAGE_ROW_SIZE) {
+    blocks.push({ kind: "images", ids: ids.slice(index, index + IMAGE_ROW_SIZE) });
+  }
+}
+
+function pushTextBlock(line: string, blocks: ContentBlock[]): void {
+  if (!line.trim()) return;
+  const subheading = line.match(/^\s*##\s+(.+)$/);
+  if (subheading) {
+    blocks.push({ kind: "subheading", text: subheading[1] });
+    return;
+  }
+  const bullet = line.match(/^\s*[-•]\s+(.+)$/);
+  if (bullet) {
+    blocks.push({ kind: "bullet", text: bullet[1] });
+    return;
+  }
+  const numbered = line.match(/^\s*\d+[.)]\s+(.+)$/);
+  if (numbered) {
+    blocks.push({ kind: "number", text: line.trim() });
+    return;
+  }
+  blocks.push({ kind: "paragraph", text: line.trim() });
+}
+
 function parseContentBlocks(text: string): ContentBlock[] {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const blocks: ContentBlock[] = [];
   for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (!line.trim()) continue;
+    const { ids, text: cleaned } = extractImageMarkers(lines[index]);
+    const line = cleaned;
+    if (!line.trim()) {
+      pushImageBlocks(ids, blocks);
+      continue;
+    }
 
     const caption = line.trim().match(/^Table:\s*(.+)$/i);
     if (
@@ -106,36 +159,24 @@ function parseContentBlocks(text: string): ContentBlock[] {
         header,
         rows,
       });
+      pushImageBlocks(ids, blocks);
       continue;
     }
 
-    const subheading = line.match(/^\s*##\s+(.+)$/);
-    if (subheading) {
-      blocks.push({ kind: "subheading", text: subheading[1] });
-      continue;
-    }
-    const bullet = line.match(/^\s*[-•]\s+(.+)$/);
-    if (bullet) {
-      blocks.push({ kind: "bullet", text: bullet[1] });
-      continue;
-    }
-    const numbered = line.match(/^\s*\d+[.)]\s+(.+)$/);
-    if (numbered) {
-      blocks.push({ kind: "number", text: line.trim() });
-      continue;
-    }
-    blocks.push({ kind: "paragraph", text: line.trim() });
+    pushImageBlocks(ids, blocks);
+    pushTextBlock(line.trim(), blocks);
   }
   return blocks;
 }
 
 function renderInline(text: string): ReactNode[] {
+  const clean = text.replace(IMAGE_MARKER_GLOBAL, " ");
   const nodes: ReactNode[] = [];
   const pattern = /\[ADD:[^\]]*\]|\*\*[^*]+\*\*|\*[^*]+\*/g;
   let last = 0;
   let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text)) !== null) {
-    if (match.index > last) nodes.push(text.slice(last, match.index));
+  while ((match = pattern.exec(clean)) !== null) {
+    if (match.index > last) nodes.push(clean.slice(last, match.index));
     const token = match[0];
     if (token.startsWith("[ADD:")) {
       nodes.push(<mark className="placeholder" key={match.index}>{token}</mark>);
@@ -146,12 +187,79 @@ function renderInline(text: string): ReactNode[] {
     }
     last = match.index + token.length;
   }
-  if (last < text.length) nodes.push(text.slice(last));
+  if (last < clean.length) nodes.push(clean.slice(last));
   return nodes;
 }
 
-function ContentBlocks({ text }: { text: string }) {
+function DocumentFigure({
+  id,
+  number,
+  caption,
+}: {
+  id: string;
+  number: number;
+  caption: string | null;
+}) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const known = caption !== null;
+
+  useEffect(() => {
+    if (!known) {
+      setUrl(null);
+      setFailed(false);
+      return;
+    }
+    let active = true;
+    let objectUrl: string | null = null;
+    setUrl(null);
+    setFailed(false);
+    fetchImageBlob(id)
+      .then((blob) => {
+        objectUrl = URL.createObjectURL(blob);
+        if (active) setUrl(objectUrl);
+        else URL.revokeObjectURL(objectUrl);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [id, known]);
+
+  const unavailable = !known || failed;
+  return (
+    <figure className={`image-figure${unavailable ? " is-missing" : ""}`}>
+      {unavailable ? (
+        <div className="image-placeholder">
+          <em>[Image unavailable]</em>
+        </div>
+      ) : url ? (
+        <img src={url} alt={caption || `Figure ${number}`} />
+      ) : (
+        <div className="image-loading">Loading image…</div>
+      )}
+      <figcaption>
+        Figure {number}: {caption || "Untitled image"}
+      </figcaption>
+    </figure>
+  );
+}
+
+function ContentBlocks({
+  text,
+  images = [],
+  figureStart = 1,
+}: {
+  text: string;
+  images?: ImageOut[];
+  figureStart?: number;
+}) {
+  const captionById = new Map(images.map((image) => [image.id, image.caption]));
   const blocks = parseContentBlocks(text);
+  let figureNumber = figureStart;
   return (
     <div className="content-text">
       {blocks.map((block, index) => {
@@ -177,6 +285,24 @@ function ContentBlocks({ text }: { text: string }) {
                 </tbody>
               </table>
               <div className="table-caption">Table: {block.caption}</div>
+            </div>
+          );
+        }
+        if (block.kind === "images") {
+          const figures = block.ids.map((imageId) => ({
+            id: imageId,
+            number: figureNumber++,
+          }));
+          return (
+            <div className="image-row" key={index}>
+              {figures.map((figure) => (
+                <DocumentFigure
+                  key={`${figure.id}-${figure.number}`}
+                  id={figure.id}
+                  number={figure.number}
+                  caption={captionById.get(figure.id) ?? null}
+                />
+              ))}
             </div>
           );
         }
@@ -229,6 +355,10 @@ export default function DocumentViewerPage() {
   const [submitting, setSubmitting] = useState(false);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
 
+  const [newImages, setNewImages] = useState<ImageSelection[]>([]);
+  const [imageToInsert, setImageToInsert] = useState<Record<string, string>>({});
+  const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
+
   const loadDocument = useCallback(async () => {
     if (!id) return;
     setLoading(true);
@@ -280,6 +410,34 @@ export default function DocumentViewerPage() {
         return next;
       });
     }
+  }
+
+  function handleImageUploaded(image: ImageOut) {
+    setDoc((previous) =>
+      previous
+        ? { ...previous, images: [...(previous.images ?? []), image] }
+        : previous,
+    );
+  }
+
+  function insertImageMarker(key: string) {
+    const imageId = imageToInsert[key];
+    const textarea = textareaRefs.current[key];
+    if (!imageId || !textarea) return;
+    const current = editedContent[key] ?? "";
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+    const before = current.slice(0, start);
+    const after = current.slice(end);
+    const prefix = before.length > 0 && !/\s$/.test(before) ? "\n" : "";
+    const suffix = after.length > 0 && !/^\s/.test(after) ? "\n" : "";
+    const insertion = `${prefix}{{image:${imageId}}}${suffix}`;
+    handleFieldChange(key, before + insertion + after);
+    window.requestAnimationFrame(() => {
+      textarea.focus();
+      const cursor = before.length + insertion.length;
+      textarea.setSelectionRange(cursor, cursor);
+    });
   }
 
   async function handleSave() {
@@ -436,6 +594,21 @@ export default function DocumentViewerPage() {
     : Object.keys(content);
   const hasVisibleContent = editMode || orderedKeys.some((key) => Boolean(content[key]));
 
+  const figureStarts: Record<string, number> = {};
+  let nextFigureNumber = 1;
+  for (const key of orderedKeys) {
+    figureStarts[key] = nextFigureNumber;
+    nextFigureNumber += (content[key] ?? "").match(IMAGE_MARKER_GLOBAL)?.length ?? 0;
+  }
+
+  const attachedImages = doc?.images ?? [];
+  const placedImageIds = new Set(
+    [...Object.values(content).join("\n").matchAll(IMAGE_MARKER_GLOBAL)].map(
+      (match) => match[1],
+    ),
+  );
+  const unplacedImages = attachedImages.filter((image) => !placedImageIds.has(image.id));
+
   const createdDate = doc ? new Date(doc.created_at).toLocaleDateString(undefined, {
     year: "numeric",
     month: "long",
@@ -574,7 +747,38 @@ export default function DocumentViewerPage() {
 
       {error && doc && <div className="alert alert-error">{error}</div>}
 
+      {unplacedImages.length > 0 && (
+        <div className="alert alert-info image-warning" role="status">
+          <strong>
+            {unplacedImages.length} attached image
+            {unplacedImages.length === 1 ? " is" : "s are"} not placed in any section.
+          </strong>{" "}
+          {editMode
+            ? "Use Insert image on a section to add a placeholder."
+            : "Switch to Edit mode to place them in a section."}
+          <span className="image-warning-list">
+            {unplacedImages.map((image) => image.caption || image.id).join(", ")}
+          </span>
+        </div>
+      )}
+
       <div className="viewer-body">
+        {id && (
+          <section className="viewer-section viewer-photos">
+            <h2>Upload new image</h2>
+            <PhotosPanel
+              documentId={id}
+              sections={sections.map((section) => ({
+                key: section.key,
+                title: section.title,
+              }))}
+              value={newImages}
+              onChange={setNewImages}
+              onUploaded={handleImageUploaded}
+              disabled={locked}
+            />
+          </section>
+        )}
         {!hasVisibleContent && (
           <p className="muted">No content was generated for this document.</p>
         )}
@@ -590,7 +794,11 @@ export default function DocumentViewerPage() {
             return (
               <section className="viewer-section" key={key}>
                 <h2>{heading}</h2>
-                <ContentBlocks text={text} />
+                <ContentBlocks
+                  text={text}
+                  images={attachedImages}
+                  figureStart={figureStarts[key]}
+                />
               </section>
             );
           }
@@ -602,7 +810,11 @@ export default function DocumentViewerPage() {
                 <div className="regen-preview">
                   <div className="regen-preview-label">Regenerated content:</div>
                   <div className="regen-preview-text">
-                    <ContentBlocks text={preview[key].text} />
+                    <ContentBlocks
+                      text={preview[key].text}
+                      images={attachedImages}
+                      figureStart={figureStarts[key]}
+                    />
                   </div>
                   <div className="regen-preview-actions">
                     <button
@@ -632,11 +844,43 @@ export default function DocumentViewerPage() {
                     </div>
                   )}
                   <textarea
+                    ref={(element) => {
+                      textareaRefs.current[key] = element;
+                    }}
                     className="section-textarea"
                     value={editedContent[key] ?? ""}
                     onChange={(e) => handleFieldChange(key, e.target.value)}
                     rows={Math.max(4, Math.ceil((text?.length ?? 0) / 80))}
                   />
+                  <div className="insert-image-bar">
+                    <select
+                      className="insert-image-select"
+                      aria-label={`Image to insert in ${heading}`}
+                      value={imageToInsert[key] ?? ""}
+                      disabled={attachedImages.length === 0}
+                      onChange={(event) =>
+                        setImageToInsert((previous) => ({
+                          ...previous,
+                          [key]: event.target.value,
+                        }))
+                      }
+                    >
+                      <option value="">Choose an image…</option>
+                      {attachedImages.map((image) => (
+                        <option key={image.id} value={image.id}>
+                          {image.caption || image.id}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={!imageToInsert[key]}
+                      onClick={() => insertImageMarker(key)}
+                    >
+                      Insert image
+                    </button>
+                  </div>
                   <div className="regen-bar">
                     <input
                       type="text"

@@ -34,7 +34,22 @@ export default function Navbar() {
   const logoUrl = useUserLogo(user?.letterhead_logo_url);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
+
+  function isItemActive(to: string): boolean {
+    const path = location.pathname;
+    if (to === "/documents/custom") return path === to;
+    if (to === "/documents") {
+      return (
+        path === to ||
+        (path.startsWith("/documents/") && !path.startsWith("/documents/custom"))
+      );
+    }
+    if (to === "/") return path === "/";
+    return path.startsWith(to);
+  }
+
   const navItems =
+
     user?.role === "admin"
       ? [
           ...NAV_ITEMS,
@@ -98,11 +113,13 @@ export default function Navbar() {
               key={item.to}
               to={item.to}
               end={item.end}
-              className={({ isActive }) => `nav-link${isActive ? " is-active" : ""}`}
+              aria-current={isItemActive(item.to) ? "page" : false}
+              className={`nav-link${isItemActive(item.to) ? " is-active" : ""}`}
             >
-              {({ isActive }) => (
+              {() => (
                 <>
-                  {isActive && (
+                  {isItemActive(item.to) && (
+
                     <motion.span
                       layoutId="nav-active-indicator"
                       className="nav-indicator"
@@ -265,9 +282,8 @@ export default function Navbar() {
                     key={item.to}
                     to={item.to}
                     end={item.end}
-                    className={({ isActive }) =>
-                      `drawer-link${isActive ? " is-active" : ""}`
-                    }
+                    aria-current={isItemActive(item.to) ? "page" : false}
+                    className={`drawer-link${isItemActive(item.to) ? " is-active" : ""}`}
                   >
                     {item.label}
                   </NavLink>

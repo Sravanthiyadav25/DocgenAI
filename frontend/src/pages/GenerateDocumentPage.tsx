@@ -13,8 +13,9 @@ import {
   Wand2,
 } from "../components/icons";
 import { useToast } from "../components/Toast";
+import PhotosPanel from "../components/PhotosPanel";
 import { EmptyState, LoadingRow } from "../components/ui/Primitives";
-import type { DocumentType, GenerateRequest } from "../types";
+import type { DocumentType, GenerateRequest, ImageSelection } from "../types";
 import { formatElapsed, useElapsed } from "../hooks/useElapsed";
 import { categoryIcon, categoryLabel } from "../utils/documents";
 
@@ -46,6 +47,7 @@ export default function GenerateDocumentPage() {
   const [titleError, setTitleError] = useState<string | null>(null);
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [images, setImages] = useState<ImageSelection[]>([]);
   const [generationError, setGenerationError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -102,6 +104,7 @@ export default function GenerateDocumentPage() {
   const currentSections = chunks[stepIndex] ?? [];
   const isLastStep = stepIndex === steps.length - 1;
   const isFirstStep = stepIndex === 0;
+  const imagesUploading = images.some((item) => item.status === "uploading");
 
   const completion = useMemo(() => {
     const sections = docType?.sections ?? [];
@@ -197,6 +200,13 @@ export default function GenerateDocumentPage() {
         document_type_id: id,
         title: title.trim(),
         field_values: cleanedValues,
+        images: images
+          .filter((item) => item.id && item.status === "ready")
+          .map((item) => ({
+            id: item.id as string,
+            caption: item.caption.trim() || undefined,
+            section_key: item.sectionKey || undefined,
+          })),
       };
       const { data } = await api.post("/documents/generate", payload);
       toast.success("Document generated successfully.");
@@ -415,6 +425,18 @@ export default function GenerateDocumentPage() {
             </label>
           ))}
 
+          {isLastStep && (
+            <PhotosPanel
+              sections={docType.sections.map((section) => ({
+                key: section.key,
+                title: section.title,
+              }))}
+              value={images}
+              onChange={setImages}
+              disabled={submitting}
+            />
+          )}
+
           <div className="actions">
             {!isFirstStep && (
               <button
@@ -430,7 +452,7 @@ export default function GenerateDocumentPage() {
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={submitting || (isLastStep && !completion.ready)}
+              disabled={submitting || imagesUploading || (isLastStep && !completion.ready)}
             >
               {isLastStep ? (
                 <>

@@ -8,7 +8,9 @@ BULLET = "bullet"
 NUMBER = "number"
 SUBHEADING = "subheading"
 TABLE = "table"
+IMAGE = "image"
 
+_IMAGE_MARKER_RE = re.compile(r"\{\{\s*image\s*:\s*([^{}\s]+)\s*\}\}")
 _INLINE_RE = re.compile(
     r"\[ADD:\s*[^\]]*\]"
     r"|\*\*\*(?P<bold_italic>.+?)\*\*\*"
@@ -43,6 +45,12 @@ class SectionBlock:
 
 
 @dataclass(frozen=True)
+class ImageBlock:
+    ids: tuple[str, ...]
+    kind: str = IMAGE
+
+
+@dataclass(frozen=True)
 class TableBlock:
     caption: tuple[InlineSpan, ...]
     header: tuple[tuple[InlineSpan, ...], ...]
@@ -56,6 +64,23 @@ class TableBlock:
 
 def plain_text(spans: tuple[InlineSpan, ...]) -> str:
     return "".join(span.text for span in spans)
+
+
+def strip_image_markers(text: str | None) -> str:
+    return _IMAGE_MARKER_RE.sub("", text or "")
+
+
+def _image_ids(line: str) -> tuple[str, ...]:
+    ids: list[str] = []
+    cursor = 0
+    for match in _IMAGE_MARKER_RE.finditer(line):
+        if line[cursor : match.start()].strip():
+            return ()
+        ids.append(match.group(1))
+        cursor = match.end()
+    if not ids or line[cursor:].strip():
+        return ()
+    return tuple(ids)
 
 
 def _merge(spans: list[InlineSpan]) -> list[InlineSpan]:
@@ -82,6 +107,7 @@ def _merge(spans: list[InlineSpan]) -> list[InlineSpan]:
 def _inline_spans(
     text: str, bold: bool = False, italic: bool = False
 ) -> list[InlineSpan]:
+    text = strip_image_markers(text)
     spans: list[InlineSpan] = []
     position = 0
     for match in _INLINE_RE.finditer(text):
@@ -167,18 +193,26 @@ def _table_at(
     )
 
 
-def parse_section(text: str, default_kind: str = PARAGRAPH) -> list[SectionBlock | TableBlock]:
+def parse_section(
+    text: str, default_kind: str = PARAGRAPH
+) -> list[SectionBlock | TableBlock | ImageBlock]:
     """Parse section text into paragraphs, lists, subheadings and tables.
 
     Lines with no Markdown become plain paragraph blocks, preserving the
     original one-paragraph-per-line rendering for unformatted text.
     """
-    blocks: list[SectionBlock | TableBlock] = []
+    blocks: list[SectionBlock | TableBlock | ImageBlock] = []
     lines = (text or "").splitlines()
     index = 0
     while index < len(lines):
         stripped = lines[index].strip()
         if not stripped:
+            index += 1
+            continue
+
+        image_ids = _image_ids(stripped)
+        if image_ids:
+            blocks.append(ImageBlock(image_ids))
             index += 1
             continue
 

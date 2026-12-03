@@ -1,8 +1,11 @@
 """Category-aware PDF rendering for generated documents."""
 
+from __future__ import annotations
+
 from datetime import date
 from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
 
 from reportlab.lib.colors import Color, HexColor
@@ -13,6 +16,7 @@ from reportlab.lib.units import inch
 from reportlab.lib.utils import ImageReader
 from reportlab.platypus import (
     Image,
+    KeepTogether,
     PageBreak,
     Paragraph,
     SimpleDocTemplate,
@@ -28,17 +32,25 @@ from app.models.user import User
 from app.services.branding import parse_hex_color, resolve_logo_path
 from app.services.markdown_blocks import (
     BULLET,
+    IMAGE,
     NUMBER,
     PARAGRAPH,
     SUBHEADING,
     TABLE,
+    ImageBlock,
     TableBlock,
     parse_section,
     plain_text,
+    strip_image_markers,
 )
+
+if TYPE_CHECKING:
+    from app.models.document_images import DocumentImage
 
 _REFERENCES_KEYS = {"references", "bibliography"}
 _DEFAULT_ACCENT = HexColor("#1F4E79")
+_MAX_IMAGE_HEIGHT = 3.2 * inch
+_IMAGE_PLACEHOLDER = "[Image unavailable]"
 
 
 def _brand_hex(owner: User) -> str:
@@ -210,6 +222,17 @@ def _styles(accent: HexColor) -> dict[str, ParagraphStyle]:
             spaceBefore=4,
             spaceAfter=8,
         ),
+        "figure_caption": ParagraphStyle(
+            "FigureCaption",
+            parent=body,
+            fontName="Helvetica",
+            fontSize=9,
+            leading=12,
+            alignment=TA_CENTER,
+            textColor=HexColor("#4B5563"),
+            spaceBefore=3,
+            spaceAfter=8,
+        ),
         "centered_12": ParagraphStyle(
             "Centered12",
             parent=body,
@@ -342,6 +365,124 @@ def _table_flowables(
     return [table, caption, Spacer(1, 6)]
 
 
+def _image_caption(image: DocumentImage | None) -> str:
+    if image is None:
+        return ""
+    return strip_image_markers(str(image.caption or "")).strip()
+
+
+def _image_path(image: DocumentImage | None) -> Path | None:
+    if image is None:
+        return None
+    try:
+        from app.services.image_storage import resolve_image_path
+
+        path = resolve_image_path(image)
+    except Exception:
+        return None
+    if path is None:
+        return None
+    candidate = Path(path)
+    try:
+        return candidate if candidate.is_file() else None
+    except OSError:
+        return None
+
+
+def _image_dimensions(
+    path: Path, max_width: float, max_height: float
+) -> tuple[float, float] | None:
+    try:
+        width, height = ImageReader(str(path)).getSize()
+    except Exception:
+        return None
+    if not width or not height:
+        return None
+    scale = min(1.0, max_width / width, max_height / height)
+    return width * scale, height * scale
+
+
+def _image_flowable(
+    path: Path, max_width: float, max_height: float
+) -> Image | None:
+    dimensions = _image_dimensions(path, max_width, max_height)
+    if dimensions is None:
+        return None
+    width, height = dimensions
+    try:
+        image = Image(str(path), width=width, height=height)
+        image.hAlign = "CENTER"
+        return image
+    except Exception:
+        return None
+
+
+def _figure_paragraph(number: int, caption: str, styles) -> Paragraph:
+    return Paragraph(
+        f"Figure {number}: {escape(caption)}", styles["figure_caption"]
+    )
+
+
+def _image_placeholder(styles) -> Paragraph:
+    return Paragraph(f"<i>{_IMAGE_PLACEHOLDER}</i>", styles["figure_caption"])
+
+
+def _image_flowables(
+    block: ImageBlock,
+    styles,
+    available_width: float,
+    images: dict[str, DocumentImage] | None,
+    figure_counter: list[int],
+) -> list:
+    flowables: list = []
+    image_map = images or {}
+    for start in range(0, len(block.ids), 3):
+        ids = block.ids[start : start + 3]
+        columns = len(ids)
+        column_width = available_width / columns
+        cells: list[list] = []
+        for image_id in ids:
+            image = image_map.get(image_id)
+            caption = _image_caption(image)
+            number = figure_counter[0] + 1
+            figure_counter[0] = number
+
+            path = _image_path(image)
+            cell: list = []
+            image_flowable = None
+            if path is not None:
+                image_flowable = _image_flowable(
+                    path, column_width - 12, _MAX_IMAGE_HEIGHT
+                )
+            if image_flowable is None:
+                cell.append(_image_placeholder(styles))
+            else:
+                cell.append(image_flowable)
+            cell.append(_figure_paragraph(number, caption, styles))
+            cells.append(cell)
+
+        if columns == 1:
+            flowables.append(KeepTogether(cells[0] + [Spacer(1, 4)]))
+            continue
+
+        table = Table(
+            [cells], colWidths=[column_width] * columns, hAlign="CENTER"
+        )
+        table.setStyle(
+            TableStyle(
+                [
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                    ("TOPPADDING", (0, 0), (-1, -1), 2),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                ]
+            )
+        )
+        flowables.append(KeepTogether([table, Spacer(1, 4)]))
+    return flowables
+
+
 def _section_flowables(
     text: str,
     styles: dict[str, ParagraphStyle],
@@ -350,12 +491,25 @@ def _section_flowables(
     accent: HexColor,
     table_counter: list[int],
     default_kind: str = PARAGRAPH,
+    figure_counter: list[int] | None = None,
+    images: dict[str, DocumentImage] | None = None,
 ) -> list:
     flowables: list = []
     for block in parse_section(text, default_kind=default_kind):
         if block.kind == TABLE:
             flowables.extend(
                 _table_flowables(block, styles, available_width, accent, table_counter)
+            )
+            continue
+        if block.kind == IMAGE:
+            flowables.extend(
+                _image_flowables(
+                    block,
+                    styles,
+                    available_width,
+                    images,
+                    figure_counter if figure_counter is not None else [0],
+                )
             )
             continue
         if block.kind == SUBHEADING:
@@ -402,7 +556,7 @@ def _institutional_header(canvas, doc, owner: User, brand: HexColor) -> None:
             except Exception:  # noqa: BLE001
                 pass
 
-    org_name = (owner.org_name or "").strip()
+    org_name = strip_image_markers(owner.org_name or "").strip()
     if org_name:
         canvas.setFillColor(brand)
         canvas.setFont("Helvetica-Bold", 12)
@@ -437,13 +591,17 @@ def _academic_story(
     available_width: float,
     accent: HexColor,
     table_counter: list[int],
+    figure_counter: list[int],
+    images: dict[str, DocumentImage],
 ) -> list:
     content = _content_of(document)
     story: list = [Spacer(1, 1.1 * inch)]
 
-    story.append(Paragraph(escape(document.title), styles["title"]))
-    story.append(Paragraph(escape(document_type.name), styles["subtitle"]))
-    org_name = (owner.org_name or "").strip()
+    story.append(Paragraph(escape(strip_image_markers(document.title)), styles["title"]))
+    story.append(
+        Paragraph(escape(strip_image_markers(document_type.name)), styles["subtitle"])
+    )
+    org_name = strip_image_markers(owner.org_name or "").strip()
     if org_name:
         story.append(Paragraph(escape(org_name), styles["org"]))
     story.append(Spacer(1, 0.15 * inch))
@@ -459,7 +617,11 @@ def _academic_story(
         if not text.strip():
             continue
         if key in _REFERENCES_KEYS:
-            story.append(Paragraph(escape(section["title"]), styles["heading"]))
+            story.append(
+                Paragraph(
+                    escape(strip_image_markers(section["title"])), styles["heading"]
+                )
+            )
             story.extend(
                 _section_flowables(
                     text,
@@ -468,13 +630,15 @@ def _academic_story(
                     accent=accent,
                     table_counter=table_counter,
                     default_kind=BULLET,
+                    figure_counter=figure_counter,
+                    images=images,
                 )
             )
             continue
         number += 1
         story.append(
             Paragraph(
-                escape(f"{number}. {section['title']}"),
+                escape(f"{number}. {strip_image_markers(section['title'])}"),
                 styles["heading"],
             )
         )
@@ -485,6 +649,8 @@ def _academic_story(
                 available_width=available_width,
                 accent=accent,
                 table_counter=table_counter,
+                figure_counter=figure_counter,
+                images=images,
             )
         )
     return story
@@ -497,11 +663,16 @@ def _institutional_story(
     available_width: float,
     accent: HexColor,
     table_counter: list[int],
+    figure_counter: list[int],
+    images: dict[str, DocumentImage],
 ) -> list:
     content = _content_of(document)
     story: list = [
         Spacer(1, 0.1 * inch),
-        Paragraph(escape(document.title), styles["title_institutional"]),
+        Paragraph(
+            escape(strip_image_markers(document.title)),
+            styles["title_institutional"],
+        ),
     ]
 
     for section in document_type.section_schema:
@@ -509,7 +680,11 @@ def _institutional_story(
         text = content.get(key, "")
         if not text.strip():
             continue
-        story.append(Paragraph(escape(section["title"]), styles["heading"]))
+        story.append(
+            Paragraph(
+                escape(strip_image_markers(section["title"])), styles["heading"]
+            )
+        )
         story.extend(
             _section_flowables(
                 text,
@@ -517,6 +692,8 @@ def _institutional_story(
                 available_width=available_width,
                 accent=accent,
                 table_counter=table_counter,
+                figure_counter=figure_counter,
+                images=images,
             )
         )
     return story
@@ -529,16 +706,26 @@ def _professional_story(
     available_width: float,
     accent: HexColor,
     table_counter: list[int],
+    figure_counter: list[int],
+    images: dict[str, DocumentImage],
 ) -> list:
     content = _content_of(document)
-    story: list = [Paragraph(escape(document.title), styles["title_medium"])]
+    story: list = [
+        Paragraph(
+            escape(strip_image_markers(document.title)), styles["title_medium"]
+        )
+    ]
 
     for section in document_type.section_schema:
         key = section["key"]
         text = content.get(key, "")
         if not text.strip():
             continue
-        story.append(Paragraph(escape(section["title"]), styles["heading"]))
+        story.append(
+            Paragraph(
+                escape(strip_image_markers(section["title"])), styles["heading"]
+            )
+        )
         story.extend(
             _section_flowables(
                 text,
@@ -546,6 +733,8 @@ def _professional_story(
                 available_width=available_width,
                 accent=accent,
                 table_counter=table_counter,
+                figure_counter=figure_counter,
+                images=images,
             )
         )
     return story
@@ -564,30 +753,34 @@ def _certificate_story(
         story.append(logo)
         story.append(Spacer(1, 0.2 * inch))
 
-    title = content.get("certificate_title") or document.title
+    title = strip_image_markers(
+        str(content.get("certificate_title") or document.title)
+    )
     story.append(Paragraph(escape(title), styles["certificate_title"]))
     story.append(Spacer(1, 0.15 * inch))
     story.append(
         Paragraph("This is to certify that", styles["certificate_small"])
     )
 
-    recipient = content.get("recipient_name", "")
+    recipient = strip_image_markers(str(content.get("recipient_name", "") or ""))
     if recipient:
         story.append(
             Paragraph(escape(recipient), styles["certificate_recipient"])
         )
-    event_description = content.get("event_description", "")
+    event_description = strip_image_markers(
+        str(content.get("event_description", "") or "")
+    )
     if event_description:
         story.append(
             Paragraph(escape(event_description), styles["certificate_text"])
         )
-    event_dates = content.get("event_dates", "")
+    event_dates = strip_image_markers(str(content.get("event_dates", "") or ""))
     if event_dates:
         story.append(Paragraph(escape(event_dates), styles["certificate_small"]))
 
     story.append(Spacer(1, 0.55 * inch))
 
-    signatures = content.get("signatures", "")
+    signatures = strip_image_markers(str(content.get("signatures", "") or ""))
     signature_lines = [
         line.strip() for line in signatures.splitlines() if line.strip()
     ]
@@ -605,7 +798,10 @@ def _certificate_story(
 
 
 def build_document_pdf(
-    document: DocumentModel, document_type: DocumentType, owner: User
+    document: DocumentModel,
+    document_type: DocumentType,
+    owner: User,
+    images: list[DocumentImage] | None = None,
 ) -> Path:
     """Render a document to .pdf and return the path it was saved to."""
     target_dir = Path(settings.STORAGE_PATH) / str(owner.id) / str(document.id)
@@ -618,15 +814,17 @@ def build_document_pdf(
 
     category = document_type.category
     logo_path = resolve_logo_path(owner)
-    has_institutional_branding = bool((owner.org_name or "").strip() or logo_path)
+    has_institutional_branding = bool(
+        strip_image_markers(owner.org_name or "").strip() or logo_path
+    )
 
     page_kwargs = {
         "pagesize": letter,
         "leftMargin": 0.9 * inch,
         "rightMargin": 0.9 * inch,
         "bottomMargin": 0.9 * inch,
-        "title": document.title,
-        "subject": document_type.name,
+        "title": strip_image_markers(document.title),
+        "subject": strip_image_markers(document_type.name),
     }
     if category == DocumentCategory.institutional and has_institutional_branding:
         page_kwargs["topMargin"] = 1.5 * inch
@@ -640,10 +838,14 @@ def build_document_pdf(
 
     template = SimpleDocTemplate(str(temp), **page_kwargs)
     table_counter = [0]
+    figure_counter = [0]
+    image_map = {str(image.id): image for image in images or []}
     table_kwargs = {
         "available_width": template.width,
         "accent": brand,
         "table_counter": table_counter,
+        "figure_counter": figure_counter,
+        "images": image_map,
     }
 
     if category == DocumentCategory.academic:

@@ -68,10 +68,40 @@ export interface TokenResponse {
   user: User;
 }
 
+export interface ImageOut {
+  id: string;
+  document_id: string | null;
+  caption: string;
+  mime: string;
+  width: number | null;
+  height: number | null;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface ImageInput {
+  id: string;
+  caption?: string;
+  section_key?: string;
+}
+
+export interface ImageSelection {
+  localId: string;
+  id: string | null;
+  previewUrl: string;
+  fileName: string;
+  caption: string;
+  sectionKey: string;
+  status: "uploading" | "ready" | "error";
+  progress: number;
+  error?: string;
+}
+
 export interface GenerateRequest {
   document_type_id: string;
   title: string;
   field_values: Record<string, string>;
+  images?: ImageInput[];
 }
 
 export interface CustomProposeRequest {
@@ -88,6 +118,7 @@ export interface CustomConfirmRequest {
   description: string;
   sections: SectionSchemaItem[];
   field_values: Record<string, string>;
+  images?: ImageInput[];
 }
 
 export interface DocumentOut {
@@ -122,6 +153,7 @@ export interface DocumentTypeRef {
 export interface DocumentDetailOut extends DocumentOut {
   document_type: DocumentTypeRef | null;
   version_count: number | null;
+  images: ImageOut[];
 }
 
 export interface VersionListItem {

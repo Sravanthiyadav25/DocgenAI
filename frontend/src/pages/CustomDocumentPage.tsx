@@ -15,8 +15,13 @@ import {
   Wand2,
 } from "../components/icons";
 import { useToast } from "../components/Toast";
+import PhotosPanel from "../components/PhotosPanel";
 import { formatElapsed, useElapsed } from "../hooks/useElapsed";
-import type { CustomConfirmRequest, SectionSchemaItem } from "../types";
+import type {
+  CustomConfirmRequest,
+  ImageSelection,
+  SectionSchemaItem,
+} from "../types";
 
 const TITLE_MAX = 200;
 const DESCRIPTION_MAX = 2000;
@@ -105,9 +110,11 @@ export default function CustomDocumentPage() {
 
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [images, setImages] = useState<ImageSelection[]>([]);
   const [confirmError, setConfirmError] = useState<string | null>(null);
 
   const elapsedMs = useElapsed(generatingMode !== null, attempt);
+  const imagesUploading = images.some((item) => item.status === "uploading");
 
   const completion = useMemo(() => {
     const filled = sections.filter((section) =>
@@ -307,6 +314,13 @@ export default function CustomDocumentPage() {
           required: section.required,
         })),
         field_values: cleanedValues,
+        images: images
+          .filter((item) => item.id && item.status === "ready")
+          .map((item) => ({
+            id: item.id as string,
+            caption: item.caption.trim() || undefined,
+            section_key: item.sectionKey || undefined,
+          })),
       };
       const data = await confirmCustomDocument(payload);
       toast.success("Custom document generated successfully.");
@@ -636,12 +650,26 @@ export default function CustomDocumentPage() {
               </label>
             ))}
 
+            <PhotosPanel
+              sections={sections.map((section) => ({
+                key: section.key,
+                title: section.title,
+              }))}
+              value={images}
+              onChange={setImages}
+              disabled={generatingMode === "confirm"}
+            />
+
             <div className="actions">
               <button type="button" className="btn" onClick={() => setStep(1)}>
                 <ArrowLeft size={15} />
                 Back
               </button>
-              <button type="submit" className="btn btn-primary">
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={imagesUploading}
+              >
                 <Wand2 size={15} />
                 Generate custom document
               </button>
